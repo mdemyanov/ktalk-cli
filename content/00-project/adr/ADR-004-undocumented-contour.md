@@ -6,7 +6,7 @@ properties:
   - name: Фаза
     value: [Production]
   - name: Статус
-    value: [Draft]
+    value: [Approved]
 ---
 
 # ADR-004: Опора на недокументированный контур волны 2 (комнаты, календарь, планирование)

@@ -6,7 +6,7 @@ properties:
   - name: Фаза
     value: [Production]
   - name: Статус
-    value: [Draft]
+    value: [Approved]
 ---
 
 # ADR-009: Коррекция тела и транспорта create_meeting по браузерному снимку DevTools

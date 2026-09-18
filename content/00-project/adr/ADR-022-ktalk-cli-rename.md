@@ -6,7 +6,7 @@ properties:
   - name: Фаза
     value: [Production]
   - name: Статус
-    value: [Draft]
+    value: [Approved]
 ---
 
 # ADR-022: Пакет становится `ktalk-cli` — снятие MCP-слоя, версия 1.0.0

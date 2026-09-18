@@ -6,7 +6,7 @@ properties:
   - name: Фаза
     value: [Production]
   - name: Статус
-    value: [Draft]
+    value: [Approved]
 ---
 
 # ADR-007: Коррекция пути create_meeting и дисциплина маркировки непроверенных экстраполяций
