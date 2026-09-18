@@ -9,6 +9,7 @@ title: Требования
 |------------|------|--------|
 | [Персональный API-ключ и расширение возможностей](personal-api-key.md) | Production | Superseded |
 | [Единственный режим авторизации — сессионный токен](single-auth-mode.md) | Production | Draft |
+| [Единый механизм конфигурации и честный sync](unified-config-and-honest-sync.md) | Production | Draft |
 | [Комнаты, календарь и планирование встреч](rooms-calendar-scheduling.md) | Production | Draft |
 | [Наблюдаемость момента последней синхронизации реестра](registry-sync-observability.md) | Production | Draft |
 | [Обнаружимость подмены транскрипта под конкуренцией](transcript-identity-observability.md) | Production | Draft |
