@@ -6,7 +6,7 @@ properties:
   - name: Фаза
     value: [Production]
   - name: Статус
-    value: [Draft]
+    value: [Approved]
 ---
 
 # ADR-024: Ужесточение сверки идентичности транскрипта

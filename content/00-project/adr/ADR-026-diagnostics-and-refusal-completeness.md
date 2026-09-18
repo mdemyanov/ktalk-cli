@@ -6,7 +6,7 @@ properties:
   - name: Фаза
     value: [Production]
   - name: Статус
-    value: [Draft]
+    value: [Approved]
 ---
 
 # ADR-026: Сводная диагностика окружения и полнота отказа предпросмотра

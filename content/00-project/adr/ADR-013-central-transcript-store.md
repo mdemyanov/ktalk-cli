@@ -6,7 +6,7 @@ properties:
   - name: Фаза
     value: [Pilot]
   - name: Статус
-    value: [Draft]
+    value: [Approved]
 ---
 
 # ADR-013: Централизованное машинное хранилище транскриптов

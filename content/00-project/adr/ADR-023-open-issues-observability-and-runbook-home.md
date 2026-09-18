@@ -6,7 +6,7 @@ properties:
   - name: Фаза
     value: [Production]
   - name: Статус
-    value: [Draft]
+    value: [Approved]
 ---
 
 # ADR-023: Обнаружимость подмены транскрипта, момент синхронизации реестра, дом рунбука OPS-001

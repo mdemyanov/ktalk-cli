@@ -6,7 +6,7 @@ properties:
   - name: Фаза
     value: [Pilot]
   - name: Статус
-    value: [Draft]
+    value: [Approved]
 ---
 
 # ADR-012: Границы плагина ktalk

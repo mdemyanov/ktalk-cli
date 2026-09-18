@@ -6,7 +6,7 @@ properties:
   - name: Фаза
     value: [Production]
   - name: Статус
-    value: [Draft]
+    value: [Approved]
 ---
 
 # ADR-008: Транспорт credential на мутирующих операциях, разграничение 401 и сохранение тела ответа
