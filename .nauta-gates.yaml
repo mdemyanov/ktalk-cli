@@ -69,5 +69,10 @@ sizeBudgetGrandfathered:
     ceiling: 501
   - path: scripts/validate-profile.py
     ceiling: 724
+  # Синк nauta 0.33.1 (2026-09-12): payload вырос — validate-content.py 1658 -> 1674,
+  # и приехал новый нарушитель check-status-drift.py (511 строк, decl=155). Потолки
+  # обновлены под факт новой версии — ровно та операция, что описана абзацем выше.
   - path: scripts/validate-content.py
-    ceiling: 1658
+    ceiling: 1674
+  - path: scripts/check-status-drift.py
+    ceiling: 511

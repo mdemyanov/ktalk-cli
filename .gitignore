@@ -12,7 +12,8 @@ venv/
 .pytest_cache/
 .ruff_cache/
 .mypy_cache/
-.claude/settings.local.json
+.claude/settings.local.json*
+.claude/settings.json.bak*
 .worktrees/
 
 # Снимки DevTools: содержат живые токены, куки и перс. данные (NFR-5/SEC-001)

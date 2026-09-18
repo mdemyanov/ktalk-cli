@@ -815,9 +815,9 @@ CAPABILITY_MARKER = "**Capability:**"
 # заметить хуже, чем разобрать.
 CAPABILITY_PATH_RE = re.compile(r"`?([\w./\-]+\.md)`?")
 
-# Форма пути к спеке capability. Проверяется ОТДЕЛЬНО от существования файла: контракт
-# живёт в openspec/, и объявление на существующий файл в content/ или docs/ парой дрейфа
-# не является -- резолвинг "любой .md" пропускал бы его тихо.
+# Форма пути к спеке capability -- эта регулярка обслуживает ветку `malformed` ниже.
+# Существование проверяется отдельно, веткой `dangling` десятью строками ниже: контракт
+# живёт в openspec/, резолвинг "любой .md" пропускал бы его тихо.
 CAPABILITY_SPEC_RE = re.compile(r"openspec/specs/[^/]+/spec\.md")
 
 # Разделители перечисления и допустимые символы пути -- по одному классу без вложенных
@@ -1408,18 +1408,36 @@ ROLE_PROMPT_BUDGET_KEY = "rolePromptSizeBudget"
 ROLE_PROMPT_DEFAULT_GLOB = "agents/**/*.md"
 
 
-def _role_prompt_files(repo_root: Path, budget: dict) -> list[Path]:
-    """Выборка C18: `rglob` под каталогом из `pathGlob` (§2.2 ADR-060-spec). Git не читается
-    (ADR-032 Д8) -- проверка работает на снапшоте `publish-public.sh` без `.git`.
+def _role_prompt_files_for_glob(repo_root: Path, pattern: str) -> list[Path]:
+    """Выборка одного глоба: `rglob` под каталогом из `pathGlob` (§2.2 ADR-060-spec). Git не
+    читается (ADR-032 Д8) -- проверка работает на снапшоте `publish-public.sh` без `.git`.
 
-    `rglob`, а не `glob`: сегодня подкаталогов под `agents/` нет и результат тот же, но промт,
+    `rglob`, а не `glob`: подкаталогов под адресом может не быть и результат тот же, но промт,
     переложенный на уровень ниже, не должен уходить из-под бюджета молча."""
-    pattern = str(budget.get("pathGlob") or ROLE_PROMPT_DEFAULT_GLOB)
     base, sep, tail = pattern.partition("/**/")
     if sep:
         root = repo_root / base
         return sorted(root.rglob(tail)) if root.is_dir() else []
     return sorted(repo_root.glob(pattern))
+
+
+def _role_prompt_files(repo_root: Path, budget: dict) -> list[Path]:
+    """Выборка C18. `pathGlob` -- строка (форма сегодняшнего потребителя, обратная
+    совместимость) ИЛИ список строк (ADR-098 Д2, расширение покрытия на `commands/**/*.md` и
+    `.claude/skills/**/*.md` тем же ключом): каждый элемент разворачивается своим глобом,
+    результат -- объединение (без дублей, отсортировано), а не строковое приведение списка
+    (`str(list)` дало бы мусорный паттерн и тихую пустую выборку -- ADR-098 «Точки интеграции»,
+    масштаб находки AC-1)."""
+    raw = budget.get("pathGlob") or ROLE_PROMPT_DEFAULT_GLOB
+    patterns = raw if isinstance(raw, list) else [raw]
+    seen: set[Path] = set()
+    files: list[Path] = []
+    for pattern in patterns:
+        for f in _role_prompt_files_for_glob(repo_root, str(pattern)):
+            if f not in seen:
+                seen.add(f)
+                files.append(f)
+    return sorted(files)
 
 
 def check_role_prompt_size_budget(repo_root: Path, gates: dict) -> list[Issue]:
