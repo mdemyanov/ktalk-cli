@@ -6,7 +6,12 @@ Governs how the package discovers a host project's layout (`.ktalk.toml`) on its
 plugin substituting values into it, how it behaves when no such file exists, how it fails when the
 file is malformed, and how the registry-path priority order is extended without disturbing the
 three sources that already existed. Source: `content/30-requirements/ktalk-plugin.md` FR-20,
-FR-21, FR-23, FR-24, FR-25.
+FR-21, FR-23, FR-24, FR-25. Revised by
+`content/30-requirements/unified-config-and-honest-sync.md` FR-C (issue
+tools-ai/ktalk-plugin#13, owner decision 1, 2026-09-18): `KTALK_REGISTRY_DB` is removed as a
+source — the priority order this capability governs drops from four sources to three (`--db` >
+host config path > machine default); presence of the removed variable is diagnosed by
+`cli-configuration-mechanism`, not by this capability.
 
 ## Requirements
 
@@ -87,25 +92,30 @@ no file at all.
 - **THEN** the error SHALL name the file and the specific field, not fall back to a default value
   for that field
 
-### Requirement: Registry path priority extends the existing three-source order without reordering it
+### Requirement: Registry path priority — `--db`, then host config, then the machine default
 
-The pre-existing priority (`--db` flag > `KTALK_REGISTRY_DB` environment variable > default) SHALL
-keep its relative order; a host-config-declared path SHALL be inserted between the environment
-variable and the default, not ahead of either existing source.
+The registry path SHALL resolve, in order: the `--db` flag, then a host-config-declared path
+(`.ktalk.toml`'s `registry.db_path`), then the machine default
+(`centralized-machine-storage`). `KTALK_REGISTRY_DB` SHALL NOT be read at any step — the
+environment-variable source this priority order used to carry is removed, not merely
+deprioritized; the host-config path is not "inserted" relative to it, because there is no longer
+an environment-variable rung to insert it around.
 
 #### Scenario: `--db` still wins over everything else
 
-- **WHEN** `--db`, `KTALK_REGISTRY_DB`, and a host-config path are all set
+- **WHEN** `--db` and a host-config path are both set
 - **THEN** `--db` SHALL be the path used
 
-#### Scenario: The environment variable still wins over the host config
+#### Scenario: `KTALK_REGISTRY_DB` has no effect on the resolved path
 
-- **WHEN** `--db` is absent but `KTALK_REGISTRY_DB` and a host-config path are both set
-- **THEN** `KTALK_REGISTRY_DB` SHALL be the path used
+- **WHEN** `KTALK_REGISTRY_DB` is set to a value different from `--db` and the host-config path (or
+  either of those is absent)
+- **THEN** the resolved path SHALL be exactly what the `--db` > host-config > machine-default order
+  above yields, ignoring `KTALK_REGISTRY_DB`'s value entirely
 
-#### Scenario: The host config is used only when both flag and environment variable are absent
+#### Scenario: The host config is used only when `--db` is absent
 
-- **WHEN** neither `--db` nor `KTALK_REGISTRY_DB` is set, but the host config declares a path
+- **WHEN** `--db` is not set, but the host config declares a path
 - **THEN** that host-config path SHALL be used, not the machine default
 
 #### Scenario: A relative host-config path resolves against the config file's own directory

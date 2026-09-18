@@ -3,10 +3,19 @@
 ## Purpose
 
 Governs how `ktalk sync` bounds a single page request, continues across pages, restricts results
-to a client-side date window (because the server does not honor date filters), and exposes the
-moment of the last completed sync to read-only consumers without requiring a mutating `sync` call
-to observe it. Source: `content/30-requirements/personal-api-key.md` FR-14, FR-16; the last-sync
-observability requirement — `content/30-requirements/registry-sync-observability.md` FR-41.
+to a client-side date window (because the server does not honor date filters), decides the default
+window's lower bound, distinguishes a real drift from a merely incremental one in `--dry-run`, and
+exposes the moment of the last completed sync to read-only consumers without requiring a mutating
+`sync` call to observe it. Source: `content/30-requirements/personal-api-key.md` FR-14, FR-16; the
+last-sync observability requirement — `content/30-requirements/registry-sync-observability.md`
+FR-41. Revised by `content/30-requirements/unified-config-and-honest-sync.md` FR-F, FR-G, FR-H
+(issue tools-ai/ktalk-plugin#13, owner decisions 4-6, 2026-09-18): `sync` no longer ages `new`
+records into `skipped` (the mechanism this capability's last-sync requirement used to cite as the
+reason a read path was needed is removed along with it — the read path is still needed, now
+because `sync` mutates registry rows in ways a reader should not have to trigger); the default
+window's lower bound comes from the last completed sync, not a fixed number of days; `--dry-run`
+blocks a real `sync` only on a genuine loss risk, not on the ordinary case of new records existing
+upstream.
 
 ## Requirements
 
@@ -71,9 +80,9 @@ dropped, because an unparsable date is not evidence the record is out of the win
 At least one documented reading command's `--json` output SHALL carry the moment of the most
 recently completed sync, without requiring a mutating `sync` call to obtain it — the moment is
 already recorded internally (the `meta` table) but SHALL also be reachable through a read path, so
-a consumer can distinguish "nothing pending" from "stale, unsynced data" without triggering
-`sync`'s own side effect of aging `new` records past the retention window into `skipped`. When no
-sync has ever completed, the exposed value SHALL be an explicit absent-state marker, not a
+a consumer can distinguish "nothing pending" from "stale, unsynced data" without triggering a
+`sync` call and its side effects on registry rows (inserting new records, updating existing ones).
+When no sync has ever completed, the exposed value SHALL be an explicit absent-state marker, not a
 silently omitted field. Reading the exposed value, any number of times, SHALL NOT change any
 recording's status.
 
@@ -93,3 +102,77 @@ recording's status.
 
 - **WHEN** any reading command that exposes the sync moment is invoked, any number of times
 - **THEN** no recording's status SHALL change as a side effect of that call
+
+### Requirement: `sync` never changes the status of an existing record
+
+`ktalk sync` SHALL only insert recordings not yet present in the registry and update the field
+values of recordings already present — it SHALL NOT change the `status` column of any existing
+row, under any window or record age. A recording that has aged past any window is left exactly as
+`sync` found it: still `new`, still `done`, still whatever an operator or a previous processing
+step set it to. `sync --json`'s response SHALL NOT carry an `expired` key or any other field
+naming records whose status was changed by this command, because no such change happens.
+
+#### Scenario: A `new` record older than the sync window keeps its status
+
+- **WHEN** `ktalk sync` runs and the registry holds a `new` record dated before the window `sync`
+  is currently operating over
+- **THEN** that record's `status` SHALL remain `new` after `sync` completes — `sync` SHALL NOT
+  change it to `skipped` or any other value
+
+#### Scenario: `sync --json` carries no `expired` key
+
+- **WHEN** `ktalk sync --json` completes
+- **THEN** the response object SHALL NOT contain an `expired` key — the response describes what
+  was synced (`synced`, `inserted`, `updated`, `stats`), not a status change this command does not
+  perform
+
+#### Scenario: An existing record's non-status fields are still refreshed
+
+- **WHEN** `ktalk sync` finds a recording already present in the registry with a field value that
+  differs from what the API currently reports (for example a renamed room)
+- **THEN** the registry's field value SHALL be updated to match the API, exactly as before this
+  requirement — only `status` is excluded from mutation, not the whole row
+
+### Requirement: The default sync window's lower bound is the last completed sync, not a fixed number of days
+
+When `--days` is not given explicitly, the window's lower bound SHALL be the moment of the last
+completed sync (`meta.last_synced`), not a fixed default — a gap between sync runs longer than any
+previously hardcoded default SHALL NOT lose records dated inside that gap. An explicit `--days N`
+SHALL still override the default and set the lower bound to `N` days back from today, exactly as
+before this requirement — this requirement changes only the value used when `--days` is absent.
+
+#### Scenario: A gap longer than the old fixed default does not lose records
+
+- **WHEN** `ktalk sync` (no `--days`) runs after a gap since the last completed sync longer than
+  any previously hardcoded default window
+- **THEN** every record dated between the last completed sync and now SHALL be present in the
+  registry after `sync` completes
+
+#### Scenario: An explicit `--days N` still overrides the default lower bound
+
+- **WHEN** `ktalk sync --days N` is run, for any `N`
+- **THEN** the window's lower bound SHALL be `N` days back from today, regardless of when the last
+  sync completed
+
+### Requirement: `--dry-run` blocks a real `sync` only on a genuine loss risk, not on ordinary new records
+
+The identifier reconciliation `sync --dry-run` performs SHALL block a subsequent real `sync` only
+when the comparison finds identifiers present in the registry but absent from the freshly fetched
+window (`only_in_existing` non-empty) — a sign records could be lost or renumbered. Identifiers
+present in the fetched window but not yet in the registry (`only_in_fetched` non-empty, alone)
+SHALL NOT block a real `sync`: that is the ordinary, expected case of new recordings existing
+upstream, not a drift worth gating on.
+
+#### Scenario: New-only identifiers do not block a real sync
+
+- **WHEN** `sync --dry-run`'s comparison finds `only_in_fetched` non-empty and `only_in_existing`
+  empty
+- **THEN** the dry-run report SHALL report success (`ok: true`), and a subsequent real `sync`
+  SHALL NOT be blocked by this comparison
+
+#### Scenario: Identifiers missing from the fetched window still block a real sync
+
+- **WHEN** `sync --dry-run`'s comparison finds `only_in_existing` non-empty, regardless of whether
+  `only_in_fetched` is also non-empty
+- **THEN** the dry-run report SHALL report failure (`ok: false`), naming the identifiers found only
+  in the existing registry
