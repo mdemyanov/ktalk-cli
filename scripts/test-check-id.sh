@@ -273,6 +273,36 @@ else
   PASS=$((PASS + 1))
 fi
 
+# ===== M11: кладбище в ДРУГОМ регистре, чем строчный filename-prefix -> невозврат ловится
+# (DEV-434, issue потребителя #21, NA-EPIC-48). Пространство объявляет `prefix: "adr-"`
+# строчным (форма filename-prefix требует совпадения с именем файла `adr-007-revived.md`),
+# а строка кладбища написана человеком по конвенции документа — ВЕРХНИМ регистром
+# (`- ADR-007 — отменён…`). До правки `_graveyard_retired` сравнивала `rest.startswith(prefix)`
+# без нормализации регистра — запись кладбища никогда не совпадала со строчным `prefix`,
+# и повторная выдача отменённого номера проходила МОЛЧА (exit 0, «чисто»), а не «не смог
+# проверить»: гейт СООБЩАЛ, что проверил, хотя ветка невозврата была выключена регистром.
+echo "==> M11: кладбище ВЕРХНИМ регистром при строчном filename-prefix — невозврат ловится"
+D11="$(mk_fixture_dir)"
+cat > "$D11/.nauta-ids.yaml" <<'YAML'
+namespaces:
+  - namespace: adr
+    prefix: "adr-"
+    width: 3
+    home: ["content/00-project/adr/adr-*.md"]
+    definition: filename-prefix
+    scope: namespace
+    allocation: allocated
+    populated: true
+    highwater: 37
+    graveyard: content/00-project/adr/_index.md
+YAML
+mkdir -p "$D11/content/00-project/adr"
+echo "# ADR-007 revived" > "$D11/content/00-project/adr/adr-007-revived.md"
+echo "- ADR-007 — отменён, номер не переиспользуется" > "$D11/content/00-project/adr/_index.md"
+run_gate "$D11"
+assert "M11 exit non-zero" "$([[ $RC -ne 0 ]] && echo yes || echo no)" "yes"
+assert_out "M11 называет номер и обе записи" "$OUT" "007" "adr-007-revived.md" "_index.md"
+
 echo ""
 echo "PASS=$PASS FAIL=$FAIL"
 [[ $FAIL -eq 0 ]]
