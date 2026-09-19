@@ -10,6 +10,8 @@ from pathlib import Path
 
 from ktalk_cli.cli_contacts import cmd_search_contacts
 from ktalk_cli.cli_contacts import register_subparsers as register_contacts_subparsers
+from ktalk_cli.cli_config import cmd_config
+from ktalk_cli.cli_config import register_subparsers as register_config_subparsers
 from ktalk_cli.cli_content import (
     cmd_download_recording,
     cmd_get_participants,
@@ -45,8 +47,8 @@ from ktalk_cli.cli_token import register_subparsers as register_token_subparsers
 from ktalk_cli.cli_store import cmd_migrate_to_central_store
 from ktalk_cli.cli_store import register_subparsers as register_store_subparsers
 from ktalk_cli.cli_sync import cmd_auth_status, cmd_sync
-from ktalk_cli.config import redact_secrets, resolve_db_path, warn_if_legacy_key_present
-from ktalk_cli.host_config import HostConfig, discover_host_config
+from ktalk_cli.config import legacy_config_notice, redact_secrets, resolve_db_path
+from ktalk_cli.host_config import discover_host_config
 from ktalk_cli.registry import Registry, migrate_from_vault, render_markdown_mirror
 
 _STATUSES = ("new", "processing", "done", "skipped", "partial")
@@ -115,11 +117,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_auth = sub.add_parser("auth-status", help="Диагностика авторизации (FR-11)")
     p_auth.add_argument("--json", action="store_true")
 
-    p_config = sub.add_parser("config", help="Конфигурация проекта-хозяина (.ktalk.toml)")
-    config_sub = p_config.add_subparsers(dest="config_command")
-    p_config_show = config_sub.add_parser("show", help="Показать резолвленный .ktalk.toml")
-    p_config_show.add_argument("--json", action="store_true")
-
+    register_config_subparsers(sub)
     register_meeting_subparsers(sub)
     register_meeting_confirm_subparsers(sub)
     register_sanction_subparsers(sub)
@@ -272,45 +270,6 @@ def _cmd_migrate(reg: Registry, args) -> int:
     return 0
 
 
-def _host_config_to_dict(host_config: HostConfig | None) -> dict:
-    if host_config is None:
-        return {"registry": {}, "directories": {}, "routing": {}, "integrations": {}}
-    return {
-        "registry": host_config.registry,
-        "directories": host_config.directories,
-        "routing": host_config.routing,
-        "integrations": host_config.integrations,
-        # FR-48: `doctor` и `config show` называют один и тот же путь одним
-        # значением (ADR-026 spec §2) — ключ появляется только когда конфиг
-        # найден, отсутствие файла не путь, а нормальная ветка.
-        "path": str(host_config.path),
-    }
-
-
-def _cmd_config(reg: Registry | None, args) -> int:
-    if getattr(args, "config_command", None) != "show":
-        print("Неизвестная подкоманда config (доступно: show)", file=sys.stderr)
-        return 2
-    host_config = discover_host_config()
-    data = _host_config_to_dict(host_config)
-    if args.json:
-        _print_json(data)
-        return 0
-    print("# Конфигурация проекта-хозяина (.ktalk.toml)\n")
-    if host_config is None:
-        print("(конфиг не найден — машинные дефолты)")
-        return 0
-    for section_name in ("registry", "directories", "routing", "integrations"):
-        section = data[section_name]
-        print(f"## {section_name}")
-        if not section:
-            print("(не объявлено)")
-        else:
-            for key, value in section.items():
-                print(f"- {key} = {value}")
-    return 0
-
-
 _REGISTRY_FREE_COMMANDS = {
     "auth-status",
     "config",
@@ -361,7 +320,7 @@ _HANDLERS = {
     "migrate": _cmd_migrate,
     "sync": cmd_sync,
     "auth-status": cmd_auth_status,
-    "config": _cmd_config,
+    "config": cmd_config,
     "create-meeting-preview": cmd_create_meeting_preview,
     "create-meeting-confirm": cmd_create_meeting_confirm,
     "cancel-meeting-preview": cmd_cancel_meeting_preview,
@@ -386,9 +345,13 @@ _HANDLERS = {
 
 
 def main(argv: list[str] | None = None) -> int:
-    # FR-43: обнаружение снятой KTALK_PERSONAL_API_KEY не проходит молча — ровно
-    # одна строка на процесс, до диспетчеризации любой команды.
-    warn_if_legacy_key_present()
+    # FR-D (ADR-027 п.3, обобщение FR-43 с одной переменной на пять): обнаружение
+    # снятых переменных конфигурации не проходит молча — ровно одна строка на
+    # процесс, до диспетчеризации любой команды, через барьер маскирования;
+    # уведомление информационно, команду не блокирует.
+    notice = legacy_config_notice()
+    if notice is not None:
+        print(redact_secrets(notice), file=sys.stderr)
     parser = build_parser()
     args = parser.parse_args(argv)
     if getattr(args, "version", False):
@@ -431,15 +394,15 @@ def main(argv: list[str] | None = None) -> int:
             # дефолту, пока сам реестр читался из `.ktalk.toml`.
             args.db = str(db_path)
             # Code review (epic-capability-pairing, Р5): признак «путь резолвился к
-            # машинному дефолту централизованного хранилища», а не к --db/env/
+            # машинному дефолту централизованного хранилища», а не к --db/
             # конфигу хозяина — считается ДО перезаписи `args.db` выше, той же
-            # логикой приоритета, что `resolve_db_path` (ADR-013 §3), без повторного
+            # логикой приоритета, что `resolve_db_path` (ADR-013 §3 в редакции
+            # ADR-027: среднего члена KTALK_REGISTRY_DB больше нет), без повторного
             # вызова `resolve_store_root()` (не создавать хранилище стороны ради
             # одной проверки). Использует только `_cmd_export`, чтобы не положить
             # зеркало проекта-хозяина внутрь хранилища (NFR-16 AC).
             args.db_from_machine_default = not (
                 raw_cli_db
-                or os.environ.get("KTALK_REGISTRY_DB")
                 or (host_config is not None and host_config.registry.get("db_path"))
             )
             reg = Registry(db_path)
