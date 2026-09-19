@@ -1,5 +1,5 @@
-"""Файл session-токена — третий источник авторизации после `KTALK_PERSONAL_API_KEY`
-и `KTALK_SESSION_TOKEN` (ADR-003 расширен: приоритет ключ -> env-сессия -> файл).
+"""Файл session-токена — единственный источник авторизации (ADR-027: пять
+`KTALK_*`-переменных и `.env` в cwd сняты как источники значения целиком).
 
 Зачем файл вообще нужен. Session-токен протухает и обновляется руками; окружение
 для этого — плохой носитель: экспорт в `.zshrc` не доходит до MCP-сервера,
@@ -7,7 +7,8 @@
 одном месте, переживает перезапуск обоих процессов и обновляется одной командой.
 
 Каталог `ktalk-mcp/`, не `ktalk/`: в `ktalk/` живёт санкция на запись (ADR-016),
-у неё другой жизненный цикл и другой владелец решения.
+у неё другой жизненный цикл и другой владелец решения. Рядом, в том же каталоге,
+лежит машинный `config.toml` оператора (`talk_config.py`).
 
 Права шире `0600` читаются как «файла нет» — тот же fail-closed барьер, что у
 санкции записи (SEC-006). Это защита не от владельца учётной записи, а от другого
@@ -30,11 +31,10 @@ _TOKEN_RE = re.compile(r"^[A-Za-z0-9]{16,64}$")
 
 
 def token_path() -> Path:
-    """`KTALK_TOKEN_FILE` (полный путь) > `$XDG_CONFIG_HOME/ktalk-mcp/token` >
-    `~/.config/ktalk-mcp/token`."""
-    override = os.environ.get("KTALK_TOKEN_FILE")
-    if override:
-        return Path(override)
+    """`$XDG_CONFIG_HOME/ktalk-mcp/token` > `~/.config/ktalk-mcp/token`.
+
+    ADR-027: ветка `KTALK_TOKEN_FILE` снята — расположение файла токена не
+    переопределяется переменной пакета, остаётся только XDG-конвенция."""
     xdg_config_home = os.environ.get("XDG_CONFIG_HOME") or None
     root = Path(xdg_config_home) if xdg_config_home else Path.home() / ".config"
     return root / "ktalk-mcp" / "token"

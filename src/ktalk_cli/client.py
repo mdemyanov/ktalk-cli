@@ -75,9 +75,16 @@ class KTalkClient:
 
     @classmethod
     def from_settings(cls, settings: Settings) -> KTalkClient:
+        # ADR-027: единственная точка конструирования клиента из Settings.
+        # `settings.base_url` (не сырое поле) — отказ резолюции адреса
+        # срабатывает до `httpx.AsyncClient(...)`, то есть до сети (FR-B AC3).
+        # Credential разрешается первым: при отсутствии ОБОИХ значений честнее
+        # назвать команду `ktalk token set` (FR-E, AC-11), а не адрес —
+        # порядок вычисления аргументов здесь предметный, не стилистический.
+        credential = settings.auth_credential
         return cls(
-            base_url=settings.ktalk_base_url,
-            session_token=settings.ktalk_session_token,
+            base_url=settings.base_url,
+            session_token=credential,
         )
 
     async def __aenter__(self) -> KTalkClient:

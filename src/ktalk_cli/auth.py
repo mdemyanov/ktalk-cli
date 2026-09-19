@@ -101,9 +101,15 @@ class AuthContext:
     def resolve(*, session_token: str | None) -> AuthContext:
         if session_token:
             return AuthContext(session_token)
+        # ADR-027: тот же текст отказа, что `Settings.auth_credential` (FR-E —
+        # только инструкция, переменная окружения больше не предлагается).
+        from ktalk_cli.config import _with_legacy_notice
+
         raise KTalkConfigError(
-            "Не задана KTALK_SESSION_TOKEN, и файла токена нет. Задайте "
-            "переменную или выполните `ktalk token set -` (см. README)."
+            _with_legacy_notice(
+                "Сессионный токен не задан: файла токена нет. Выполните "
+                "`ktalk token set -` (см. README)."
+            )
         )
 
 
