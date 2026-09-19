@@ -94,17 +94,15 @@ async def test_skip_pages_full_last_page_makes_one_extra_empty_request():
 
 
 # --- FR-14: границы top и пагинация через skip (регрессия дефекта прода) ----------------
+# Редакция ADR-027: сетап аутентификации — фикстура `file_config` (файл токена +
+# config.toml), переменные KTALK_* сняты и не читаются; предмет тестов не менялся.
 
 
 def test_ac_fr14_1_sync_never_sends_top_over_100(
-    tmp_path, monkeypatch, httpx_mock: HTTPXMock
+    tmp_path, monkeypatch, httpx_mock: HTTPXMock, file_config
 ):
     """AC FR-14/1: значение количества элементов на страницу никогда не выходит за
     границы 1-100 — регрессия дефекта top=1000 (зонд Ф-2, HTTP 400)."""
-    monkeypatch.setenv("KTALK_BASE_URL", "https://test.ktalk.ru")
-    monkeypatch.setenv("KTALK_SESSION_TOKEN", "sess-1")
-    monkeypatch.delenv("KTALK_PERSONAL_API_KEY", raising=False)
-    monkeypatch.delenv("KTALK_REGISTRY_DB", raising=False)
     httpx_mock.add_response(json={"recordings": []})
 
     from ktalk_cli.cli import main
@@ -119,15 +117,11 @@ def test_ac_fr14_1_sync_never_sends_top_over_100(
 
 
 def test_ac_fr14_2_skip_pagination_continues_past_first_page_to_empty(
-    tmp_path, monkeypatch, httpx_mock: HTTPXMock
+    tmp_path, monkeypatch, httpx_mock: HTTPXMock, file_config
 ):
     """AC FR-14/2: клиент продолжает пагинацию через skip до пустой страницы, не
     полагаясь на отсутствующее поле токена следующей страницы — регрессия исходного
     дефекта (цикл ранее обрывался после первой страницы, зонд Ф-3)."""
-    monkeypatch.setenv("KTALK_BASE_URL", "https://test.ktalk.ru")
-    monkeypatch.setenv("KTALK_SESSION_TOKEN", "sess-1")
-    monkeypatch.delenv("KTALK_PERSONAL_API_KEY", raising=False)
-    monkeypatch.delenv("KTALK_REGISTRY_DB", raising=False)
 
     # Дата внутри окна --days: окно считается от сегодня, захардкоженная дата
     # неизбежно уезжает за порог и тест начинает падать со временем (Ф-15).
@@ -158,14 +152,10 @@ def test_ac_fr14_2_skip_pagination_continues_past_first_page_to_empty(
 
 
 def test_ac_fr14_3_sync_window_over_100_records_all_present_in_registry(
-    tmp_path, monkeypatch, httpx_mock: HTTPXMock
+    tmp_path, monkeypatch, httpx_mock: HTTPXMock, file_config
 ):
     """AC FR-14/3: окно дат покрывает больше 100 записей -> в реестре оказываются все
     записи окна, а не только первые 100."""
-    monkeypatch.setenv("KTALK_BASE_URL", "https://test.ktalk.ru")
-    monkeypatch.setenv("KTALK_SESSION_TOKEN", "sess-1")
-    monkeypatch.delenv("KTALK_PERSONAL_API_KEY", raising=False)
-    monkeypatch.delenv("KTALK_REGISTRY_DB", raising=False)
 
     inside = (date.today() - timedelta(days=1)).isoformat()
 
@@ -306,16 +296,12 @@ def test_clip_to_window_without_start_from_is_passthrough():
     assert clip_to_window(items, None) == (items, False)
 
 
-def test_sync_stops_paginating_once_window_exhausted(tmp_path, capsys, monkeypatch, httpx_mock):
+def test_sync_stops_paginating_once_window_exhausted(tmp_path, capsys, monkeypatch, httpx_mock, file_config):
     """Ф-15 регрессия: sync --days не должен затягивать весь домен.
 
     API игнорирует startFrom, поэтому вторая страница приходит целиком вне окна.
     Клиент обязан отфильтровать её и НЕ запрашивать третью.
     """
-    monkeypatch.setenv("KTALK_BASE_URL", "https://test.ktalk.ru")
-    monkeypatch.setenv("KTALK_SESSION_TOKEN", "tok")
-    monkeypatch.delenv("KTALK_PERSONAL_API_KEY", raising=False)
-    monkeypatch.delenv("KTALK_REGISTRY_DB", raising=False)
 
     today = date.today()
     inside = (today - timedelta(days=1)).isoformat()

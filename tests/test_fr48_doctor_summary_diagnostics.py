@@ -23,6 +23,15 @@ Dev не зарегистрирует подкоманду. Это стабил�
 401/403 в пробном запросе `auth-status`»): `auth` не должен попасть в
 `failed_items` доктора, если пробный запрос отклонён по нехватке прав, а не по
 невалидному токену.
+Редакция ADR-027: рабочая конфигурация — файловый контур (`file_config`:
+файл токена + `config.toml`); переменные `KTALK_*` сняты и не читаются.
+`test_fr48_8` переписан на новую реальность: у оператора с одной лишь снятой
+`KTALK_SESSION_TOKEN` рабочего credential больше нет вовсе — провал `token_file`
+сохранён, `auth.alive` стал False (пробе не из чего идти в сеть), тексты отказа
+называют `ktalk token set` и саму переменную как снятую (FR-D/FR-E). Пункт
+`workspace` проваливается при отсутствии `config.toml` (раньше не мог —
+плейсхолдер-домен присутствовал всегда); новый пункт `legacy_env` никогда не
+попадает в `failed_items`.
 """
 
 from __future__ import annotations
@@ -42,7 +51,7 @@ def _write_valid_host_config(path) -> None:
 
 
 def test_fr48_1_doctor_is_registry_free_ignores_unreachable_db(
-    monkeypatch, tmp_path, httpx_mock: HTTPXMock, capsys
+    monkeypatch, tmp_path, httpx_mock: HTTPXMock, capsys, file_config
 ):
     """NFR-23/FR-48: `doctor` не открывает реестр — тот же приём, что уже
     закрывает FR-19 для `auth-status` (`test_fr19_auth_status.py`).
@@ -61,15 +70,9 @@ def test_fr48_1_doctor_is_registry_free_ignores_unreachable_db(
     """
     monkeypatch.chdir(tmp_path)
     monkeypatch.delenv("CLAUDE_PROJECT_DIR", raising=False)
-    monkeypatch.setenv("KTALK_TOKEN_FILE", str(tmp_path / "no-such-token-file"))
-    monkeypatch.setenv("KTALK_SESSION_TOKEN", "sess-doctor-0001")
-    monkeypatch.delenv("KTALK_PERSONAL_API_KEY", raising=False)
     httpx_mock.add_response(json={"recordings": []})
 
     from ktalk_cli.cli import main
-    from ktalk_cli.token_file import write_token
-
-    write_token("okDOCTORtoken0000001")
 
     rc = main(["--db", UNAVAILABLE_DB, "doctor", "--json"])
 
@@ -79,23 +82,16 @@ def test_fr48_1_doctor_is_registry_free_ignores_unreachable_db(
 
 
 def test_fr48_2_all_preconditions_satisfied_exit_zero_with_five_items(
-    monkeypatch, tmp_path, httpx_mock: HTTPXMock, capsys
+    monkeypatch, tmp_path, httpx_mock: HTTPXMock, capsys, file_config
 ):
     """Scenario «Every satisfied-or-inapplicable precondition yields exit code
     zero» + FR-48 AC1 («ответ содержит все пять пунктов состава»)."""
     monkeypatch.chdir(tmp_path)
     monkeypatch.delenv("CLAUDE_PROJECT_DIR", raising=False)
-    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
-    monkeypatch.delenv("KTALK_TOKEN_FILE", raising=False)
-    monkeypatch.setenv("KTALK_SESSION_TOKEN", "sess-doctor-0002")
-    monkeypatch.delenv("KTALK_PERSONAL_API_KEY", raising=False)
     _write_valid_host_config(tmp_path)
     httpx_mock.add_response(json={"recordings": []})
 
     from ktalk_cli.cli import main
-    from ktalk_cli.token_file import write_token
-
-    write_token("okDOCTORtoken0123456")
 
     rc = main(["doctor", "--json"])
     data = json.loads(capsys.readouterr().out)
@@ -106,17 +102,13 @@ def test_fr48_2_all_preconditions_satisfied_exit_zero_with_five_items(
 
 
 def test_fr48_3_aggregated_values_agree_with_dedicated_commands(
-    monkeypatch, tmp_path, httpx_mock: HTTPXMock, capsys
+    monkeypatch, tmp_path, httpx_mock: HTTPXMock, capsys, file_config
 ):
     """Scenario «Aggregated values agree with each item's own dedicated command»:
     значения `doctor` совпадают с `--version`/`token status`/`auth-status`/
     `config show`, вызванными по отдельности на том же окружении."""
     monkeypatch.chdir(tmp_path)
     monkeypatch.delenv("CLAUDE_PROJECT_DIR", raising=False)
-    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
-    monkeypatch.delenv("KTALK_TOKEN_FILE", raising=False)
-    monkeypatch.setenv("KTALK_SESSION_TOKEN", "sess-doctor-0003")
-    monkeypatch.delenv("KTALK_PERSONAL_API_KEY", raising=False)
     _write_valid_host_config(tmp_path)
     # Две независимые пробные сессии: одна для doctor, одна для отдельного auth-status.
     httpx_mock.add_response(json={"recordings": []})
@@ -124,9 +116,6 @@ def test_fr48_3_aggregated_values_agree_with_dedicated_commands(
 
     from ktalk_cli import __version__
     from ktalk_cli.cli import main
-    from ktalk_cli.token_file import write_token
-
-    write_token("okDOCTORtoken0123456")
 
     main(["doctor", "--json"])
     doctor_data = json.loads(capsys.readouterr().out)
@@ -148,23 +137,16 @@ def test_fr48_3_aggregated_values_agree_with_dedicated_commands(
 
 
 def test_fr48_4_absent_host_config_is_not_a_failure(
-    monkeypatch, tmp_path, httpx_mock: HTTPXMock, capsys
+    monkeypatch, tmp_path, httpx_mock: HTTPXMock, capsys, file_config
 ):
     """Scenario «An absent config is reported as a normal branch inside doctor,
     not a failure» — нет `.ktalk.toml` нигде на пути поиска -> не входит в
     `failed_items`, код возврата не страдает по этой причине."""
     monkeypatch.chdir(tmp_path)  # ни .ktalk.toml, ни .git
     monkeypatch.delenv("CLAUDE_PROJECT_DIR", raising=False)
-    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
-    monkeypatch.delenv("KTALK_TOKEN_FILE", raising=False)
-    monkeypatch.setenv("KTALK_SESSION_TOKEN", "sess-doctor-0004")
-    monkeypatch.delenv("KTALK_PERSONAL_API_KEY", raising=False)
     httpx_mock.add_response(json={"recordings": []})
 
     from ktalk_cli.cli import main
-    from ktalk_cli.token_file import write_token
-
-    write_token("okDOCTORtoken0123456")
 
     rc = main(["doctor", "--json"])
     data = json.loads(capsys.readouterr().out)
@@ -175,17 +157,13 @@ def test_fr48_4_absent_host_config_is_not_a_failure(
 
 
 def test_fr48_5_malformed_host_config_is_genuine_failure_named_by_cause(
-    monkeypatch, tmp_path, httpx_mock: HTTPXMock, capsys
+    monkeypatch, tmp_path, httpx_mock: HTTPXMock, capsys, file_config
 ):
     """Scenario «A malformed config names its cause inside doctor» — присутствующий,
     но невалидный `.ktalk.toml`: провал НАСТОЯЩИЙ, называет причину, попадает в
     `failed_items`, код возврата ненулевой."""
     monkeypatch.chdir(tmp_path)
     monkeypatch.delenv("CLAUDE_PROJECT_DIR", raising=False)
-    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
-    monkeypatch.delenv("KTALK_TOKEN_FILE", raising=False)
-    monkeypatch.setenv("KTALK_SESSION_TOKEN", "sess-doctor-0005")
-    monkeypatch.delenv("KTALK_PERSONAL_API_KEY", raising=False)
     config_path = tmp_path / ".ktalk.toml"
     config_path.write_text("not valid toml [[[", encoding="utf-8")
     httpx_mock.add_response(json={"recordings": []})
@@ -205,14 +183,10 @@ def test_fr48_5_malformed_host_config_is_genuine_failure_named_by_cause(
 
 
 def test_fr48_6_expect_min_version_unmet_is_failure(
-    monkeypatch, tmp_path, httpx_mock: HTTPXMock, capsys
+    monkeypatch, tmp_path, httpx_mock: HTTPXMock, capsys, file_config
 ):
     monkeypatch.chdir(tmp_path)
     monkeypatch.delenv("CLAUDE_PROJECT_DIR", raising=False)
-    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
-    monkeypatch.delenv("KTALK_TOKEN_FILE", raising=False)
-    monkeypatch.setenv("KTALK_SESSION_TOKEN", "sess-doctor-0006")
-    monkeypatch.delenv("KTALK_PERSONAL_API_KEY", raising=False)
     httpx_mock.add_response(json={"recordings": []})
 
     from ktalk_cli.cli import main
@@ -229,20 +203,13 @@ def test_fr48_6_expect_min_version_unmet_is_failure(
 
 
 def test_fr48_7_no_expect_min_version_flag_meets_expectation_is_null_not_a_failure(
-    monkeypatch, tmp_path, httpx_mock: HTTPXMock, capsys
+    monkeypatch, tmp_path, httpx_mock: HTTPXMock, capsys, file_config
 ):
     monkeypatch.chdir(tmp_path)
     monkeypatch.delenv("CLAUDE_PROJECT_DIR", raising=False)
-    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
-    monkeypatch.delenv("KTALK_TOKEN_FILE", raising=False)
-    monkeypatch.setenv("KTALK_SESSION_TOKEN", "sess-doctor-0007")
-    monkeypatch.delenv("KTALK_PERSONAL_API_KEY", raising=False)
     httpx_mock.add_response(json={"recordings": []})
 
     from ktalk_cli.cli import main
-    from ktalk_cli.token_file import write_token
-
-    write_token("okDOCTORtoken0123456")
 
     rc = main(["doctor", "--json"])
     data = json.loads(capsys.readouterr().out)
@@ -252,18 +219,24 @@ def test_fr48_7_no_expect_min_version_flag_meets_expectation_is_null_not_a_failu
     assert rc == 0
 
 
-def test_fr48_8_absent_token_file_is_declared_failure_even_when_auth_alive(
+@pytest.mark.httpx_mock(assert_all_responses_were_requested=False)
+def test_fr48_8_absent_token_file_is_declared_failure_even_with_legacy_env_var(
     monkeypatch, tmp_path, httpx_mock: HTTPXMock, capsys
 ):
-    """Найденный SA след (ADR-026 «Последствия», негативный эффект): оператор с
-    ТОЛЬКО `KTALK_SESSION_TOKEN` (без `ktalk token set`) получает ненулевой код по
-    `token_file.usable=False`, хотя `auth.alive=True` в том же ответе. Тест
-    фиксирует это как ОБЪЯВЛЕННОЕ поведение, не баг — Dev не имеет права
-    «поправить» его молча (композитная логика отклонена ADR-026 «Альтернативы»)."""
+    """Найденный SA след (ADR-026 «Последствия», негативный эффект) в редакции
+    ADR-027: оператор с ТОЛЬКО `KTALK_SESSION_TOKEN` (без `ktalk token set`)
+    получает ненулевой код по `token_file.usable=False`.
+
+    Отличие от исходной формы: после ADR-027 переменная не читается вовсе, поэтому
+    рабочего credential у такого оператора нет и `auth.alive` — False (раньше был
+    True по значению переменной) — проба до сети не доходит, ответ не
+    регистрируется (маркер pytest-httpx снимает teardown-строгость). Объявленный
+    предмет сохранён: отсутствие файла токена — самостоятельный провал `doctor`,
+    не «поправляемый» молча ни композитной логикой, ни заданной снятой
+    переменной; текст отказа называет команду восстановления и саму переменную
+    как снятую (FR-D/FR-E)."""
     monkeypatch.chdir(tmp_path)
     monkeypatch.delenv("CLAUDE_PROJECT_DIR", raising=False)
-    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
-    monkeypatch.setenv("KTALK_TOKEN_FILE", str(tmp_path / "no-such-token-file"))
     monkeypatch.setenv("KTALK_SESSION_TOKEN", "sess-doctor-0008")
     monkeypatch.delenv("KTALK_PERSONAL_API_KEY", raising=False)
     httpx_mock.add_response(json={"recordings": []})
@@ -273,7 +246,9 @@ def test_fr48_8_absent_token_file_is_declared_failure_even_when_auth_alive(
     rc = main(["doctor", "--json"])
     data = json.loads(capsys.readouterr().out)
 
-    assert data["auth"]["alive"] is True
+    assert data["auth"]["alive"] is False
+    assert "ktalk token set" in data["auth"]["note"]
+    assert "KTALK_SESSION_TOKEN" in data["auth"]["note"]
     assert data["token_file"]["usable"] is False
     assert "token_file" in data["failed_items"]
     assert rc != 0
@@ -288,8 +263,8 @@ def test_fr48_9_no_credential_auth_item_false_without_any_network_call(
     если код всё же попытался дойти до сети)."""
     monkeypatch.chdir(tmp_path)
     monkeypatch.delenv("CLAUDE_PROJECT_DIR", raising=False)
-    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
-    monkeypatch.setenv("KTALK_TOKEN_FILE", str(tmp_path / "no-such-token-file"))
+    # ADR-027: изоляция от файла токена переменной KTALK_TOKEN_FILE снята за
+    # ненадобностью — conftest изолирует XDG_CONFIG_HOME, файла нет по построению.
     monkeypatch.delenv("KTALK_SESSION_TOKEN", raising=False)
     monkeypatch.delenv("KTALK_PERSONAL_API_KEY", raising=False)
 
@@ -304,22 +279,15 @@ def test_fr48_9_no_credential_auth_item_false_without_any_network_call(
 
 
 def test_fr48_10_single_network_call_shared_with_auth_status_not_duplicated(
-    monkeypatch, tmp_path, httpx_mock: HTTPXMock, capsys
+    monkeypatch, tmp_path, httpx_mock: HTTPXMock, capsys, file_config
 ):
     """FR-48 AC4: `doctor` делает ТОТ ЖЕ единственный сетевой вызов, что
     `auth-status`, не два независимых обращения на один и тот же факт."""
     monkeypatch.chdir(tmp_path)
     monkeypatch.delenv("CLAUDE_PROJECT_DIR", raising=False)
-    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
-    monkeypatch.delenv("KTALK_TOKEN_FILE", raising=False)
-    monkeypatch.setenv("KTALK_SESSION_TOKEN", "sess-doctor-0010")
-    monkeypatch.delenv("KTALK_PERSONAL_API_KEY", raising=False)
     httpx_mock.add_response(json={"recordings": []})
 
     from ktalk_cli.cli import main
-    from ktalk_cli.token_file import write_token
-
-    write_token("okDOCTORtoken0123456")
 
     main(["doctor", "--json"])
     capsys.readouterr()
@@ -328,23 +296,16 @@ def test_fr48_10_single_network_call_shared_with_auth_status_not_duplicated(
 
 
 def test_fr48_11_no_write_call_and_registry_untouched(
-    monkeypatch, tmp_path, httpx_mock: HTTPXMock, capsys
+    monkeypatch, tmp_path, httpx_mock: HTTPXMock, capsys, file_config
 ):
     """FR-48/NFR-23: `doctor` не мутирует реестр — файл `--db` не должен появиться
     на диске после вызова (регистрируется как `_REGISTRY_FREE_COMMANDS`, реестр
     вовсе не открывается)."""
     monkeypatch.chdir(tmp_path)
     monkeypatch.delenv("CLAUDE_PROJECT_DIR", raising=False)
-    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
-    monkeypatch.delenv("KTALK_TOKEN_FILE", raising=False)
-    monkeypatch.setenv("KTALK_SESSION_TOKEN", "sess-doctor-0011")
-    monkeypatch.delenv("KTALK_PERSONAL_API_KEY", raising=False)
     httpx_mock.add_response(json={"recordings": []})
 
     from ktalk_cli.cli import main
-    from ktalk_cli.token_file import write_token
-
-    write_token("okDOCTORtoken0123456")
 
     db_path = tmp_path / "r.db"
     rc = main(["--db", str(db_path), "doctor", "--json"])
@@ -364,8 +325,8 @@ def test_fr48_12_nonzero_exit_independent_of_json_flag(
     просит `--json` вовсе (не парсит тело)."""
     monkeypatch.chdir(tmp_path)
     monkeypatch.delenv("CLAUDE_PROJECT_DIR", raising=False)
-    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
-    monkeypatch.setenv("KTALK_TOKEN_FILE", str(tmp_path / "no-such-token-file"))
+    # ADR-027: изоляция через KTALK_TOKEN_FILE снята — файла нет по построению
+    # (conftest изолирует XDG_CONFIG_HOME).
     monkeypatch.delenv("KTALK_SESSION_TOKEN", raising=False)
     monkeypatch.delenv("KTALK_PERSONAL_API_KEY", raising=False)
 
@@ -383,8 +344,6 @@ def test_fr48_13_human_readable_output_names_failed_item_by_key(
     не только числом провалов."""
     monkeypatch.chdir(tmp_path)
     monkeypatch.delenv("CLAUDE_PROJECT_DIR", raising=False)
-    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
-    monkeypatch.setenv("KTALK_TOKEN_FILE", str(tmp_path / "no-such-token-file"))
     monkeypatch.delenv("KTALK_SESSION_TOKEN", raising=False)
     monkeypatch.delenv("KTALK_PERSONAL_API_KEY", raising=False)
 
@@ -397,7 +356,7 @@ def test_fr48_13_human_readable_output_names_failed_item_by_key(
 
 
 def test_fr48_15_probe_403_does_not_mark_auth_as_failed(
-    monkeypatch, tmp_path, httpx_mock: HTTPXMock, capsys
+    monkeypatch, tmp_path, httpx_mock: HTTPXMock, capsys, file_config
 ):
     """Регрессия дефекта `ktalk-mcp-qqc` внутри `doctor` (ADR-025-spec, «edge
     cases»/companion-спека ADR-026 §2): пробный запрос отклонён `403` — токен
@@ -413,17 +372,13 @@ def test_fr48_15_probe_403_does_not_mark_auth_as_failed(
     """
     monkeypatch.chdir(tmp_path)
     monkeypatch.delenv("CLAUDE_PROJECT_DIR", raising=False)
-    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
-    monkeypatch.delenv("KTALK_TOKEN_FILE", raising=False)
+    # ADR-027: file_config даёт рабочий файловый контур; заданная снятая
+    # переменная ниже — предмет FR-D (обнаружение не блокирует), не источник
+    # значения.
     monkeypatch.setenv("KTALK_REGISTRY_DB", str(tmp_path / "r.db"))
-    monkeypatch.setenv("KTALK_SESSION_TOKEN", "sess-doctor-0015")
-    monkeypatch.delenv("KTALK_PERSONAL_API_KEY", raising=False)
     httpx_mock.add_response(status_code=403)
 
     from ktalk_cli.cli import main
-    from ktalk_cli.token_file import write_token
-
-    write_token("okDOCTORtoken0123456")
 
     rc = main(["doctor", "--json"])
     data = json.loads(capsys.readouterr().out)
@@ -434,16 +389,12 @@ def test_fr48_15_probe_403_does_not_mark_auth_as_failed(
 
 
 def test_fr48_14_found_host_config_path_agrees_with_config_show(
-    monkeypatch, tmp_path, httpx_mock: HTTPXMock, capsys
+    monkeypatch, tmp_path, httpx_mock: HTTPXMock, capsys, file_config
 ):
     """Scenario «A found config's path agrees with config show» — оба называют
     один и тот же путь файла как источник резолвленной конфигурации."""
     monkeypatch.chdir(tmp_path)
     monkeypatch.delenv("CLAUDE_PROJECT_DIR", raising=False)
-    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
-    monkeypatch.delenv("KTALK_TOKEN_FILE", raising=False)
-    monkeypatch.setenv("KTALK_SESSION_TOKEN", "sess-doctor-0014")
-    monkeypatch.delenv("KTALK_PERSONAL_API_KEY", raising=False)
     config_path = tmp_path / ".ktalk.toml"
     _write_valid_host_config(tmp_path)
     httpx_mock.add_response(json={"recordings": []})

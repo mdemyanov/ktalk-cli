@@ -19,10 +19,10 @@ from pytest_httpx import HTTPXMock
 
 
 @pytest.fixture(autouse=True)
-def _session_env(monkeypatch):
-    monkeypatch.setenv("KTALK_BASE_URL", "https://test.ktalk.ru")
-    monkeypatch.setenv("KTALK_SESSION_TOKEN", "test-session-token")
-    monkeypatch.delenv("KTALK_PERSONAL_API_KEY", raising=False)
+def _session_files(file_config):
+    """ADR-027: env-сетап `_session_env` заменён файловым контуром (фикстура
+    `file_config` из conftest: файл токена + `config.toml`) — переменные
+    `KTALK_*` сняты и не читаются ни на одном шаге."""
 
 
 def test_content_commands_are_registry_free():
@@ -219,9 +219,8 @@ def test_list_archive_refuses_before_network_call(httpx_mock: HTTPXMock, capsys,
     не имел рабочего пути под сессией (замер, personal-api-key.md FR-6/FR-9) —
     после снятия ключа отказывает громко и до сети на КАЖДЫЙ вызов, не притворяется
     успехом (было rc=0/пустой список под снятым режимом ключа)."""
-    monkeypatch.setenv("KTALK_SESSION_TOKEN", "sess-1")
-    monkeypatch.delenv("KTALK_PERSONAL_API_KEY", raising=False)
-
+    # ADR-027: env-сетап снят — рабочая конфигурация из autouse-фикстуры выше;
+    # отказ архива происходит до сети независимо от источника credential.
     from ktalk_cli.cli import main
 
     rc = main(["list-archive", "--from", "2026-01-01", "--to", "2026-01-07", "--json"])
