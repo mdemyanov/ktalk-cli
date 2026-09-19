@@ -28,21 +28,19 @@ def base_url():
     return "https://test.ktalk.ru"
 
 
-def _isolate_from_token_file(monkeypatch, tmp_path):
-    """Гарантирует отсутствие третьего источника (файла) — иначе «оба env absent»
-    тихо резолвился бы через файл, оставленный предыдущим тестом/зондом."""
-    monkeypatch.setenv("KTALK_TOKEN_FILE", str(tmp_path / "no-such-token-file"))
-
-
 def test_fr42_1_personal_key_alone_raises_same_config_error_as_empty_env(
     monkeypatch, tmp_path
 ):
     """Spec Scenario «No session credential anywhere is a configuration error...»:
     ключ задан один, сессии и файла нет -> тот же отказ конфигурации, что и при
-    полностью пустом окружении (не «работает под ключом», как сегодня)."""
-    _isolate_from_token_file(monkeypatch, tmp_path)
+    полностью пустом окружении (не «работает под ключом», как сегодня).
+
+    ADR-027: изоляция от файла токена больше не нужна переменной
+    `KTALK_TOKEN_FILE` (снята) — conftest изолирует `XDG_CONFIG_HOME`, файла
+    нет по построению."""
     monkeypatch.setenv("KTALK_PERSONAL_API_KEY", "pk-legacy-0001")
     monkeypatch.delenv("KTALK_SESSION_TOKEN", raising=False)
+    monkeypatch.chdir(tmp_path)
 
     from ktalk_cli.config import KTalkConfigError, Settings
 
@@ -50,14 +48,17 @@ def test_fr42_1_personal_key_alone_raises_same_config_error_as_empty_env(
         _ = Settings().auth_credential
 
 
-def test_fr42_2_personal_key_alone_error_never_mentions_the_variable(
+def test_fr42_2_personal_key_alone_error_names_key_only_as_superseded(
     monkeypatch, tmp_path
 ):
-    """Spec Scenario «No session credential anywhere...»: текст ошибки называет
-    `KTALK_SESSION_TOKEN` и команду файла токена, НЕ `KTALK_PERSONAL_API_KEY`."""
-    _isolate_from_token_file(monkeypatch, tmp_path)
+    """Spec Scenario «No session credential anywhere...» в редакции ADR-027
+    (FR-D): текст ошибки называет команду восстановления `ktalk token set`;
+    снятая переменная называется ТОЛЬКО как заданная, но больше не читаемая
+    (уведомление `_with_legacy_notice`), не как способ починить — её значение
+    в текст не попадает ни в каком виде."""
     monkeypatch.setenv("KTALK_PERSONAL_API_KEY", "pk-legacy-0001")
     monkeypatch.delenv("KTALK_SESSION_TOKEN", raising=False)
+    monkeypatch.chdir(tmp_path)
 
     from ktalk_cli.config import KTalkConfigError, Settings
 
@@ -65,19 +66,21 @@ def test_fr42_2_personal_key_alone_error_never_mentions_the_variable(
         _ = Settings().auth_credential
 
     message = str(exc_info.value)
-    assert "KTALK_SESSION_TOKEN" in message
-    assert "KTALK_PERSONAL_API_KEY" not in message
+    assert "ktalk token set" in message
+    assert "KTALK_PERSONAL_API_KEY" in message
+    assert "больше не читаются" in message
+    assert "pk-legacy-0001" not in message
 
 
 async def test_fr42_3_both_set_request_carries_session_value_not_header_or_key(
-    monkeypatch, httpx_mock: HTTPXMock, base_url
+    monkeypatch, httpx_mock: HTTPXMock, base_url, file_config
 ):
     """Spec Scenario «Only the session token resolves, regardless of the legacy
-    variable»: оба заданы -> запрос несёт `sessionToken` (значение сессии), НЕ несёт
-    `X-Auth-Token`, и значение ключа нигде не встречается (заголовки/URL)."""
-    monkeypatch.setenv("KTALK_BASE_URL", base_url)
+    variable» на файловом контуре (ADR-027): файл токена и снятая переменная
+    заданы одновременно -> запрос несёт `sessionToken` со значением ФАЙЛА, НЕ
+    несёт `X-Auth-Token`, значение ключа нигде не встречается (заголовки/URL).
+    """
     monkeypatch.setenv("KTALK_PERSONAL_API_KEY", "pk-legacy-0002")
-    monkeypatch.setenv("KTALK_SESSION_TOKEN", "sess-active-0002")
     httpx_mock.add_response(json={"recordings": []})
 
     from ktalk_cli.client import KTalkClient
@@ -87,21 +90,23 @@ async def test_fr42_3_both_set_request_carries_session_value_not_header_or_key(
         await client.list_recordings()
 
     request = httpx_mock.get_request()
-    assert "sessionToken=sess-active-0002" in str(request.url)
+    assert "sessionToken=FILEtoken00000000001a" in str(request.url)
     assert request.headers.get("X-Auth-Token") is None
     assert "pk-legacy-0002" not in str(request.url)
     assert "pk-legacy-0002" not in str(request.headers)
 
 
-def test_fr42_4_neither_set_error_names_session_token_and_set_command(
+def test_fr42_4_neither_set_error_names_set_command_not_legacy_variable(
     monkeypatch, tmp_path
 ):
-    """Spec Scenario «No session credential anywhere...», ветка «ключ тоже не
-    задан» (регрессия по форме сообщения, требование доп. явно называет команду
-    `ktalk token set -`, не только переменную)."""
-    _isolate_from_token_file(monkeypatch, tmp_path)
+    """Spec Scenario «No session credential anywhere...», ветка «ничего не
+    задано» (регрессия по форме сообщения) в редакции ADR-027 (FR-E): сообщение
+    называет команду `ktalk token set -` как единственный путь восстановления;
+    без заданных снятых переменных уведомления нет — имя `KTALK_*` в тексте не
+    появляется (переменная больше не предлагается как способ починить)."""
     monkeypatch.delenv("KTALK_PERSONAL_API_KEY", raising=False)
     monkeypatch.delenv("KTALK_SESSION_TOKEN", raising=False)
+    monkeypatch.chdir(tmp_path)
 
     from ktalk_cli.config import KTalkConfigError, Settings
 
@@ -109,6 +114,6 @@ def test_fr42_4_neither_set_error_names_session_token_and_set_command(
         _ = Settings().auth_credential
 
     message = str(exc_info.value)
-    assert "KTALK_SESSION_TOKEN" in message
-    assert "token set" in message
+    assert "ktalk token set" in message
     assert "KTALK_PERSONAL_API_KEY" not in message
+    assert "KTALK_SESSION_TOKEN" not in message
