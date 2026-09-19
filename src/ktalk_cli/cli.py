@@ -110,7 +110,13 @@ def build_parser() -> argparse.ArgumentParser:
     p_mig.add_argument("--json", action="store_true")
 
     p_sync = sub.add_parser("sync", help="Синхронизация с KTalk")
-    p_sync.add_argument("--days", type=int, default=7)
+    p_sync.add_argument(
+        "--days",
+        type=int,
+        default=None,
+        help="Явное переопределение нижней границы окна (N дней назад от сегодня); "
+        "без флага — от момента последней синхронизации (ADR-027)",
+    )
     p_sync.add_argument("--json", action="store_true")
     p_sync.add_argument("--dry-run", action="store_true", help="Сверка id без записи (FR-15)")
 
