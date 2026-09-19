@@ -20,7 +20,7 @@ def _isolated_xdg_dirs(tmp_path, monkeypatch):
 
 
 @pytest.fixture
-def file_config():
+def file_config(monkeypatch):
     """ADR-027: рабочая конфигурация нового контура — файл токена + `config.toml`
     в изолированном `XDG_CONFIG_HOME` (autouse-фикстура выше), без единой
     `KTALK_*` в окружении.
@@ -31,7 +31,20 @@ def file_config():
     таких тестов — поведение команды на рабочей конфигурации, не чтение env.
     Тест, которому нужен другой токен/адрес или их отсутствие, пишет файлы
     сам, без этой фикстуры.
+
+    Пять снятых переменных вычищаются из окружения явно: иначе наследованная
+    от машины разработчика `KTALK_*` (например, экспорт из `~/.zshrc`) делала бы
+    тест зависимым от окружения запуска — обнаружение снятых переменных (FR-D)
+    её честно называет, и ассерты на пустой `legacy_env` ломались бы.
     """
+    for name in (
+        "KTALK_SESSION_TOKEN",
+        "KTALK_PERSONAL_API_KEY",
+        "KTALK_REGISTRY_DB",
+        "KTALK_BASE_URL",
+        "KTALK_TOKEN_FILE",
+    ):
+        monkeypatch.delenv(name, raising=False)
     from ktalk_cli.token_file import write_token
 
     write_token("FILEtoken00000000001a")

@@ -69,11 +69,30 @@ def _run_sync(db: Path, monkeypatch, httpx_mock, capsys) -> None:
     себя — иначе собственный JSON-вывод `sync` конкатенируется с последующим выводом
     `dashboard --json` в одном захвате и ломает `json.loads` `Extra data`-ошибкой,
     маскируя реальную причину падения теста своей собственной (control-flow
-    ошибка теста, не отсутствующее поведение под тестом)."""
-    monkeypatch.setenv("KTALK_BASE_URL", "https://test.ktalk.ru")
-    monkeypatch.setenv("KTALK_SESSION_TOKEN", "tok-fr41")
-    monkeypatch.delenv("KTALK_PERSONAL_API_KEY", raising=False)
-    monkeypatch.delenv("KTALK_REGISTRY_DB", raising=False)
+    ошибка теста, не отсутствующее поведение под тестом).
+
+    Редакция ADR-027: сетап аутентификации — файловый контур (файл токена +
+    `config.toml` в изолированном `XDG_CONFIG_HOME` из conftest), переменные
+    `KTALK_*` после 4.0.0 не читаются ни на одном шаге."""
+    import os
+
+    for name in (
+        "KTALK_SESSION_TOKEN",
+        "KTALK_PERSONAL_API_KEY",
+        "KTALK_REGISTRY_DB",
+        "KTALK_BASE_URL",
+        "KTALK_TOKEN_FILE",
+    ):
+        monkeypatch.delenv(name, raising=False)
+    from ktalk_cli.token_file import write_token
+
+    write_token("FILEtoken00000000001a")
+    root = Path(os.environ["XDG_CONFIG_HOME"]) / "ktalk-mcp"
+    root.mkdir(parents=True, exist_ok=True)
+    (root / "config.toml").write_text(
+        'schema_version = 1\n\n[talk]\nbase_url = "https://test.ktalk.ru"\n',
+        encoding="utf-8",
+    )
 
     httpx_mock.add_response(json={"recordings": []})  # одна пустая страница -> sync done
 

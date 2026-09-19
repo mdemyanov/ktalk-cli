@@ -24,13 +24,13 @@ UNAVAILABLE_DB = "/nonexistent/path/does-not-exist/registry.db"
 
 @pytest.mark.httpx_mock(assert_all_responses_were_requested=False)
 def test_ac_fr19_1_auth_status_runs_diagnostics_despite_unavailable_registry(
-    httpx_mock: HTTPXMock, monkeypatch, capsys
+    httpx_mock: HTTPXMock, monkeypatch, capsys, file_config
 ):
     """AC FR-19/1: `ktalk auth-status` с заведомо недоступным путём реестра всё равно
-    выполняет диагностику авторизации и печатает результат, не падает на открытии БД."""
-    monkeypatch.setenv("KTALK_BASE_URL", "https://test.ktalk.ru")
-    monkeypatch.setenv("KTALK_SESSION_TOKEN", "sess-1")
-    monkeypatch.delenv("KTALK_PERSONAL_API_KEY", raising=False)
+    выполняет диагностику авторизации и печатает результат, не падает на открытии БД.
+
+    Редакция ADR-027: рабочая конфигурация — файловый контур (`file_config`),
+    переменные `KTALK_*` больше не читаются."""
     httpx_mock.add_response(json={"recordings": []})  # проба list_recordings(top=1)
 
     from ktalk_cli.cli import main
@@ -46,13 +46,12 @@ def test_ac_fr19_1_auth_status_runs_diagnostics_despite_unavailable_registry(
 
 @pytest.mark.httpx_mock(assert_all_responses_were_requested=False)
 def test_ac_fr19_2_auth_diagnostics_error_not_replaced_by_database_message(
-    httpx_mock: HTTPXMock, monkeypatch, capsys
+    httpx_mock: HTTPXMock, monkeypatch, capsys, file_config
 ):
     """AC FR-19/2: ошибка в самой диагностике авторизации (сеть/401/403) остаётся
-    сообщением о диагностике, не подменяется сообщением о базе данных."""
-    monkeypatch.setenv("KTALK_BASE_URL", "https://test.ktalk.ru")
-    monkeypatch.setenv("KTALK_SESSION_TOKEN", "sess-1")
-    monkeypatch.delenv("KTALK_PERSONAL_API_KEY", raising=False)
+    сообщением о диагностике, не подменяется сообщением о базе данных.
+
+    Редакция ADR-027: рабочая конфигурация — файловый контур (`file_config`)."""
     httpx_mock.add_response(status_code=401)
 
     from ktalk_cli.cli import main

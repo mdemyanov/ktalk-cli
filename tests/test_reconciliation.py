@@ -1,5 +1,12 @@
 """AT-design: сверка идентификаторов перед первым api-key sync (FR-15).
 
+Редакция ADR-027: сетап аутентификации переведён с `KTALK_SESSION_TOKEN`/
+`KTALK_BASE_URL` (сняты, не читаются) на фикстуру `file_config` (файл токена +
+`config.toml` в изолированном `XDG_CONFIG_HOME`) — предмет тестов (поведение
+`sync --dry-run`) не менялся. Условие блокировки сужено до `only_in_existing`
+(FR-H) — см. `tests/test_sync_honest_window.py` AC-18/AC-19.
+
+
 Покрывает: FR-15 AC-1 (механика сравнения множеств id — фикстуры, часть автоматическая;
 обязательный ручной прогон на боевом домене — отдельно, at-design.md), AC-2 (расхождение
 блокирует боевую синхронизацию без осознанного решения оператора), AC-3 (полное
@@ -56,15 +63,11 @@ def test_ac_fr15_1b_compare_id_sets_detects_mismatch():
 
 
 def test_ac_fr15_2_dry_run_mismatch_blocks_sync_without_confirmation(
-    tmp_path, monkeypatch, httpx_mock: HTTPXMock
+    tmp_path, monkeypatch, httpx_mock: HTTPXMock, file_config
 ):
     """AC FR-15/2: сухой прогон обнаружил расхождение -> боевая синхронизация в
     api-key-режиме не выполняется автоматически без осознанного решения оператора
     (--dry-run сигнализирует расхождение через ненулевой код возврата)."""
-    monkeypatch.setenv("KTALK_BASE_URL", "https://test.ktalk.ru")
-    monkeypatch.setenv("KTALK_SESSION_TOKEN", "sess-1")
-    monkeypatch.delenv("KTALK_PERSONAL_API_KEY", raising=False)
-    monkeypatch.delenv("KTALK_REGISTRY_DB", raising=False)
 
     from ktalk_cli.registry import Registry
 
@@ -101,14 +104,10 @@ def test_ac_fr15_2_dry_run_mismatch_blocks_sync_without_confirmation(
 
 
 def test_ac_fr15_3_dry_run_full_match_allows_proceeding(
-    tmp_path, monkeypatch, httpx_mock: HTTPXMock
+    tmp_path, monkeypatch, httpx_mock: HTTPXMock, file_config
 ):
     """AC FR-15/3: сухой прогон подтвердил полное совпадение id -> сигнал "можно
     продолжать" (нулевой код возврата), обычная синхронизация может выполняться."""
-    monkeypatch.setenv("KTALK_BASE_URL", "https://test.ktalk.ru")
-    monkeypatch.setenv("KTALK_SESSION_TOKEN", "sess-1")
-    monkeypatch.delenv("KTALK_PERSONAL_API_KEY", raising=False)
-    monkeypatch.delenv("KTALK_REGISTRY_DB", raising=False)
 
     from ktalk_cli.registry import Registry
 
@@ -137,14 +136,10 @@ def test_ac_fr15_3_dry_run_full_match_allows_proceeding(
 
 
 def test_dry_run_on_empty_registry_reports_no_data_not_silent_ok(
-    tmp_path, monkeypatch, httpx_mock: HTTPXMock, capsys
+    tmp_path, monkeypatch, httpx_mock: HTTPXMock, capsys, file_config
 ):
     """Edge case client-modules-spec: `ktalk sync --dry-run` на пустом реестре (первый
     sync вообще) — сверивать не с чем; должен явно сообщить об этом, не молчаливый OK."""
-    monkeypatch.setenv("KTALK_BASE_URL", "https://test.ktalk.ru")
-    monkeypatch.setenv("KTALK_SESSION_TOKEN", "sess-1")
-    monkeypatch.delenv("KTALK_PERSONAL_API_KEY", raising=False)
-    monkeypatch.delenv("KTALK_REGISTRY_DB", raising=False)
 
     httpx_mock.add_response(
         json={
@@ -169,17 +164,13 @@ def test_dry_run_on_empty_registry_reports_no_data_not_silent_ok(
 
 
 def test_dry_run_compares_same_window_not_whole_registry(
-    tmp_path, monkeypatch, httpx_mock: HTTPXMock
+    tmp_path, monkeypatch, httpx_mock: HTTPXMock, file_config
 ):
     """FR-15 регрессия: реестр хранит всю историю, API отдаёт только окно --days.
 
     Сравнение окна со всей историей давало бы ложное расхождение на каждой
     записи старше окна — предохранитель, срабатывающий всегда, бесполезен.
     """
-    monkeypatch.setenv("KTALK_BASE_URL", "https://test.ktalk.ru")
-    monkeypatch.setenv("KTALK_SESSION_TOKEN", "sess-1")
-    monkeypatch.delenv("KTALK_PERSONAL_API_KEY", raising=False)
-    monkeypatch.delenv("KTALK_REGISTRY_DB", raising=False)
 
     from ktalk_cli.registry import Registry
 
