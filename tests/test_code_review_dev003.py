@@ -226,3 +226,50 @@ def test_finding6_c1_control_char_rejected(monkeypatch, tmp_path):
         write_base_url("https://bad\x85.example")
 
 
+# --- Находка 7: O_NOFOLLOW/O_EXCL на временный файл -------------------------------
+
+
+def test_finding7_symlinked_tmp_path_is_not_followed(tmp_path, monkeypatch):
+    """Симлинк, подложенный на месте `.tmp` до записи, не должен стать путём
+    записи: `O_NOFOLLOW` отказывается открыть его напрямую, `O_EXCL` находит
+    уже существующую директориальную запись — она убирается `unlink`
+    (никогда не идёт по симлинку) и попытка повторяется. Итог — символическая
+    ссылка на `evil_target` уничтожена, сам `evil_target` никогда не тронут,
+    токен записан в обычный файл по итоговому пути."""
+    from ktalk_cli.token_file import write_token, token_path
+
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
+    target_dir = tmp_path / "ktalk-mcp"
+    target_dir.mkdir()
+    tmp_name = target_dir / "token.tmp"
+
+    evil_target = tmp_path / "evil-outside-token"
+
+    os.symlink(evil_target, tmp_name)
+    assert tmp_name.is_symlink()
+
+    write_token("SYMLINKtoken0000000001")
+
+    assert not evil_target.exists(), "запись не должна была пройти через симлинк"
+    assert not tmp_name.is_symlink(), "симлинк на месте .tmp должен быть уничтожен, не сохранён"
+    final = token_path()
+    assert final.is_file() and not final.is_symlink()
+    assert final.read_text(encoding="utf-8") == "SYMLINKtoken0000000001"
+
+
+def test_finding7_leftover_regular_tmp_file_does_not_block_write(tmp_path, monkeypatch):
+    """Остаток `.tmp` обычного файла (прерванная предыдущая запись) — не
+    повод отказать: `O_EXCL` находит его, `unlink` убирает, повторная
+    попытка проходит."""
+    from ktalk_cli.token_file import write_token, token_path
+
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
+    target_dir = tmp_path / "ktalk-mcp"
+    target_dir.mkdir(mode=0o700)
+    (target_dir / "token.tmp").write_text("leftover", encoding="utf-8")
+
+    write_token("REGULARtoken00000000001")
+
+    assert token_path().read_text(encoding="utf-8") == "REGULARtoken00000000001"
+
+
