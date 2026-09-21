@@ -22,6 +22,8 @@ import re
 import stat
 from pathlib import Path
 
+from ktalk_cli.fs_guard import refuse_symlinked_parent
+
 # Наблюдаемый формат session-токена — одно слово из букв и цифр (боевой токен
 # 2026-08-21: 20 символов; прецедент mainpart проверяет `^[A-Za-z0-9]{16,40}$`,
 # см. research/mainpart-ktalk-mcp.md §«Авторизация», п.2). Верхняя граница поднята
@@ -99,6 +101,7 @@ def write_token(value: str) -> Path:
         )
 
     path = token_path()
+    refuse_symlinked_parent(path)
     path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     path.parent.chmod(0o700)
 
