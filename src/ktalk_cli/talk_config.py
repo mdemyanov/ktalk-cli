@@ -76,11 +76,19 @@ def write_base_url(value: str) -> Path:
     Тот же `os.replace`-паттерн, что `token_file.write_token`: параллельно
     читающий процесс видит либо старый файл целиком, либо новый целиком.
 
-    Валидация до записи: схема http(s), непустой netloc — иначе `ValueError`
-    с текстом, НЕ содержащим само значение (симметрично проверке токена:
-    буфер обмена мог содержать чужое значение).
+    Валидация до записи: схема http(s), непустой netloc, ни одного control-
+    символа (< 0x20, включая `\\n`/`\\r`/`\\t`) — иначе `ValueError` с текстом,
+    НЕ содержащим само значение (симметрично проверке токена: буфер обмена мог
+    содержать чужое значение). Control-символ без этой проверки проходит
+    `urlparse` и портит TOML-документ на диске (security review ADR-027,
+    находка Major): значение отклоняется здесь, ДО записи, файл не появляется.
     """
     candidate = value.strip()
+    if any(ord(ch) < 0x20 for ch in candidate):
+        raise ValueError(
+            "Адрес стенда не должен содержать управляющие символы (перевод "
+            "строки, таб и т.п.). Значение не записано."
+        )
     parsed = urllib.parse.urlparse(candidate)
     if parsed.scheme not in ("http", "https") or not parsed.netloc:
         raise ValueError(
