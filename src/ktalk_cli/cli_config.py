@@ -15,7 +15,7 @@ import json
 import sys
 
 from ktalk_cli import talk_config, token_file
-from ktalk_cli.config import redact_secrets
+from ktalk_cli.config import KTalkConfigError, redact_secrets
 from ktalk_cli.host_config import HostConfig, discover_host_config
 
 
@@ -81,16 +81,31 @@ def cmd_config(_reg, args) -> int:
     # токена, значения токена нет ни в каком виде) — ведущая, ПЕРЕД секциями
     # .ktalk.toml; в --json — аддитивный ключ "talk" верхнего уровня (форма
     # обоснована как часть объявленного breaking change 4.0.0, ADR-027 п.6).
+    # Находка code-review: `config show` обязана ПОКАЗАТЬ конфигурацию — на
+    # сломанном/будущей схемы config.toml `read_base_url()` поднимает
+    # `KTalkConfigError`; сломанное значение — тоже факт для показа, не повод
+    # уронить всю команду (симметрично `cli_doctor.py::_workspace_item`).
+    try:
+        base_url = talk_config.read_base_url()
+        base_url_error = None
+    except KTalkConfigError as exc:
+        base_url = None
+        base_url_error = redact_secrets(str(exc))
     talk = {
-        "base_url": talk_config.read_base_url(),
+        "base_url": base_url,
         "path": str(talk_config.config_path()),
         "token_file": token_file.status_payload(),
     }
+    if base_url_error is not None:
+        talk["base_url_error"] = base_url_error
     if args.json:
         _print_json({"talk": talk, **data})
         return 0
     print("## Толк")
-    print(f"- base_url = {talk['base_url'] or '(не задан)'}")
+    if base_url_error is not None:
+        print(f"- base_url = (ошибка чтения config.toml: {base_url_error})")
+    else:
+        print(f"- base_url = {talk['base_url'] or '(не задан)'}")
     print(f"- config.toml = {talk['path']}")
     token = talk["token_file"]
     print(

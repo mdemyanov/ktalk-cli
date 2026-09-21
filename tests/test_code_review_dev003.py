@@ -154,3 +154,31 @@ def test_finding3_doctor_survives_corrupted_config(monkeypatch, tmp_path, capsys
     assert isinstance(data, (dict, list))
 
 
+# --- Находка 4: config show не падает целиком -------------------------------------
+
+
+def test_finding4_config_show_survives_corrupted_config(monkeypatch, tmp_path, capsys):
+    from ktalk_cli.cli import main
+
+    cfg_home = tmp_path / "xdg"
+    (cfg_home / "ktalk-mcp").mkdir(parents=True)
+    (cfg_home / "ktalk-mcp" / "config.toml").write_text(
+        "this is not [ valid toml", encoding="utf-8"
+    )
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(cfg_home))
+    for name in (
+        "KTALK_SESSION_TOKEN",
+        "KTALK_PERSONAL_API_KEY",
+        "KTALK_REGISTRY_DB",
+        "KTALK_BASE_URL",
+        "KTALK_TOKEN_FILE",
+    ):
+        monkeypatch.delenv(name, raising=False)
+
+    rc = main(["config", "show"])
+    out = capsys.readouterr()
+    assert out.out.strip() or out.err.strip(), (
+        "config show обязан показать сломанное значение как факт, не падать молча"
+    )
+
+
