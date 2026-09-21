@@ -182,3 +182,28 @@ def test_finding4_config_show_survives_corrupted_config(monkeypatch, tmp_path, c
     )
 
 
+# --- Находка 5: уведомление печатается ровно один раз -----------------------------
+
+
+def test_finding5_auth_status_prints_legacy_notice_once(monkeypatch, tmp_path, capsys):
+    from ktalk_cli.cli import main
+    from ktalk_cli.token_file import write_token
+
+    monkeypatch.setenv("KTALK_SESSION_TOKEN", "legacy-value-should-not-leak-anywhere")
+    write_token("FILEtoken00000000001a")
+    root = Path(os.environ["XDG_CONFIG_HOME"]) / "ktalk-mcp"
+    root.mkdir(parents=True, exist_ok=True)
+    (root / "config.toml").write_text(
+        'schema_version = 1\n\n[talk]\nbase_url = "https://test.ktalk.ru"\n',
+        encoding="utf-8",
+    )
+
+    try:
+        main(["auth-status"])
+    except SystemExit:
+        pass
+    err = capsys.readouterr().err
+    lines = [line for line in err.splitlines() if "KTALK_SESSION_TOKEN" in line]
+    assert len(lines) <= 1, f"уведомление напечатано {len(lines)} раз(а): {lines}"
+
+

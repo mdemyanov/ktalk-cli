@@ -17,7 +17,6 @@ from ktalk_cli.config import (
     KTalkConfigError,
     Settings,
     detect_legacy_config,
-    legacy_config_notice,
     redact_secrets,
 )
 from ktalk_cli.enrichment import enrich_batch, map_participants
@@ -228,7 +227,7 @@ def cmd_auth_status(reg: Registry, args) -> int:
     print(f"alive: {status.alive}")
     if status.note:
         print(f"note: {status.note}")
-    notice = legacy_config_notice()
-    if notice is not None:
-        print(redact_secrets(notice), file=sys.stderr)
+    # Находка code-review: `main()` уже печатает `legacy_config_notice()` ровно
+    # один раз на процесс до диспетчеризации любой команды (ADR-027 §3,
+    # контракт «одна строка на процесс») — повторный вывод здесь дублировал её.
     return 0 if status.alive else 1
