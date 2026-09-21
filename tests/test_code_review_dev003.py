@@ -207,3 +207,22 @@ def test_finding5_auth_status_prints_legacy_notice_once(monkeypatch, tmp_path, c
     assert len(lines) <= 1, f"уведомление напечатано {len(lines)} раз(а): {lines}"
 
 
+# --- Находка 6: U+007F и C1 ловятся -----------------------------------------------
+
+
+def test_finding6_del_char_rejected(monkeypatch, tmp_path):
+    from ktalk_cli.talk_config import write_base_url
+
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
+    with pytest.raises(ValueError):
+        write_base_url("https://bad\x7f.example")
+
+
+def test_finding6_c1_control_char_rejected(monkeypatch, tmp_path):
+    from ktalk_cli.talk_config import write_base_url
+
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
+    with pytest.raises(ValueError):
+        write_base_url("https://bad\x85.example")
+
+

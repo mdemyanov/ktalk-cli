@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import os
 import tomllib
+import unicodedata
 import urllib.parse
 from pathlib import Path
 
@@ -85,7 +86,11 @@ def write_base_url(value: str) -> Path:
     находка Major): значение отклоняется здесь, ДО записи, файл не появляется.
     """
     candidate = value.strip()
-    if any(ord(ch) < 0x20 for ch in candidate):
+    # Находка code-review: `ord(ch) < 0x20` пропускала DEL (U+007F) и C1
+    # (U+0080-U+009F) — значение с таким символом проходило дальше и портило
+    # TOML-документ на диске. `unicodedata.category(ch) == "Cc"` покрывает весь
+    # диапазон control-символов (C0 и C1, включая DEL) одним условием.
+    if any(unicodedata.category(ch) == "Cc" for ch in candidate):
         raise ValueError(
             "Адрес стенда не должен содержать управляющие символы (перевод "
             "строки, таб и т.п.). Значение не записано."
