@@ -273,3 +273,23 @@ def test_finding7_leftover_regular_tmp_file_does_not_block_write(tmp_path, monke
     assert token_path().read_text(encoding="utf-8") == "REGULARtoken00000000001"
 
 
+# --- Находка 8: export KEY=value в .env -------------------------------------------
+
+
+def test_finding8_env_file_recognizes_export_form(tmp_path, monkeypatch):
+    from ktalk_cli.config import detect_legacy_config
+
+    env_file = tmp_path / ".env"
+    env_file.write_text("export KTALK_SESSION_TOKEN=abc123\n", encoding="utf-8")
+    monkeypatch.chdir(tmp_path)
+    for name in (
+        "KTALK_SESSION_TOKEN",
+        "KTALK_PERSONAL_API_KEY",
+        "KTALK_REGISTRY_DB",
+        "KTALK_BASE_URL",
+        "KTALK_TOKEN_FILE",
+    ):
+        monkeypatch.delenv(name, raising=False)
+
+    found = detect_legacy_config()
+    assert found, "форма `export KEY=value` в .env должна распознаваться"
