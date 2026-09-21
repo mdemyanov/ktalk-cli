@@ -31,6 +31,7 @@ _STATUSES = ("new", "processing", "done", "skipped", "partial")
 
 _FIRST_SYNC_FALLBACK_DAYS = 90  # решение с запасом, не замер — ADR-027 п.4
 _SYNC_OVERLAP_DAYS = 1  # запас на задержку появления записи в выдаче API — ADR-027 п.4
+_SYNC_FLOOR_DAYS = 7  # пол окна — прежняя гарантия, code-review ADR-027 п.4
 
 
 def _print_json(data) -> None:
@@ -41,10 +42,15 @@ def _window_start(days: int | None, last_synced: str | None) -> str:
     """Нижняя граница окна sync в формате YYYY-MM-DD (ADR-027 п.4, FR-G).
 
     Явный `--days N` полностью перекрывает оба остальных случая (FR-G AC2,
-    регрессия). Без него — `last_synced` минус суточный запас: запись,
-    родившаяся накануне `last_synced`, но появившаяся в выдаче API с задержкой
-    обработки, не теряется, а повторная выборка уже известного `recording_id`
-    не создаёт дубликата (`upsert_recording` матчит по первичному ключу).
+    регрессия). Без него — `min(last_synced - 1 день, today - 7 дней)`:
+    суточный запас закрывает случай записи, родившейся накануне `last_synced`,
+    но появившейся в выдаче API с задержкой обработки (повторная выборка уже
+    известного `recording_id` не создаёт дубликата — `upsert_recording`
+    матчит по первичному ключу), а пол в 7 дней сохраняет прежнюю гарантию при
+    частой синхронизации: без него `last_synced` минус сутки при ежедневном
+    прогоне даёт окно в двое суток, и запись, появившаяся в выдаче с
+    длительной задержкой, выпадает из каждого последующего окна и не
+    синхронизируется никогда (code-review 2026-09-21).
     Пустой `last_synced` (первый запуск) — фолбэк 90 дней: цена завышения —
     лишние страницы пагинации (та же идемпотентность upsert), цена занижения —
     ровно дефект, который открыл это требование.
@@ -52,9 +58,9 @@ def _window_start(days: int | None, last_synced: str | None) -> str:
     if days is not None:
         return (date.today() - timedelta(days=days)).isoformat()
     if last_synced:
-        return (
-            date.fromisoformat(last_synced) - timedelta(days=_SYNC_OVERLAP_DAYS)
-        ).isoformat()
+        overlap = date.fromisoformat(last_synced) - timedelta(days=_SYNC_OVERLAP_DAYS)
+        floor = date.today() - timedelta(days=_SYNC_FLOOR_DAYS)
+        return min(overlap, floor).isoformat()
     return (date.today() - timedelta(days=_FIRST_SYNC_FALLBACK_DAYS)).isoformat()
 
 
