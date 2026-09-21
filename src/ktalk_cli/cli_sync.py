@@ -38,6 +38,36 @@ def _print_json(data) -> None:
     print(json.dumps(data, ensure_ascii=False, indent=2))
 
 
+def _validated_last_synced(reg: Registry) -> str | None:
+    """Читает `meta.last_synced` и проверяет его как факт о реестре (находка
+    code-review): `date.fromisoformat` на испорченном значении даёт голый
+    `ValueError`, не называющий ни поле, ни файл, ни способ починки; значение
+    из будущего давало бы пустое окно, молча отрапортованное как успех — обе
+    ветки становятся явным `KTalkConfigError` до вычисления окна."""
+    value = reg.get_meta("last_synced")
+    if value is None:
+        return None
+    try:
+        parsed = date.fromisoformat(value)
+    except ValueError as exc:
+        raise KTalkConfigError(
+            f"Поле `last_synced` в реестре повреждено ({value!r}) — ожидается "
+            "дата ISO-8601 (YYYY-MM-DD). Почините значение в таблице `meta` "
+            "реестра (`UPDATE meta SET value='YYYY-MM-DD' WHERE "
+            "key='last_synced'`) или сотрите его, чтобы sync выполнил фолбэк "
+            "первого запуска (90 дней)."
+        ) from exc
+    if parsed > date.today():
+        raise KTalkConfigError(
+            f"Поле `last_synced` в реестре указывает дату из будущего "
+            f"({value}) — окно синхронизации было бы пустым, а успех "
+            "отрапортован молча. Почините значение в таблице `meta` реестра "
+            "(`UPDATE meta SET value='YYYY-MM-DD' WHERE key='last_synced'`) "
+            "или сотрите его."
+        )
+    return value
+
+
 def _window_start(days: int | None, last_synced: str | None) -> str:
     """Нижняя граница окна sync в формате YYYY-MM-DD (ADR-027 п.4, FR-G).
 
@@ -107,7 +137,7 @@ def _sync_dry_run(reg: Registry, recordings: list[dict], args) -> int:
     и предохранитель, который срабатывает всегда, то есть не работает. Окно
     сверки — то же `_window_start`, что окно выборки (ADR-027 п.4).
     """
-    start_from = _window_start(args.days, reg.get_meta("last_synced"))
+    start_from = _window_start(args.days, _validated_last_synced(reg))
     existing_ids = [
         r["recording_id"] for r in reg.list_recordings() if (r["date"] or "") >= start_from
     ]
@@ -123,7 +153,11 @@ def cmd_sync(reg: Registry, args) -> int:
     # ADR-027 п.4: `last_synced` читается ДО выборки — meta пишется только
     # ПОСЛЕ успешного sync, значит для текущего прогона значение всегда
     # предыдущего запуска, гонки внутри одного процесса нет.
-    start_from = _window_start(args.days, reg.get_meta("last_synced"))
+    try:
+        start_from = _window_start(args.days, _validated_last_synced(reg))
+    except KTalkConfigError as exc:
+        print(redact_secrets(str(exc)), file=sys.stderr)
+        return 1
     try:
         recordings, enriched = asyncio.run(
             _fetch_recordings(start_from, enrich=not args.dry_run)

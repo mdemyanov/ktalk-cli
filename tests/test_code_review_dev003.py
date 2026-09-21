@@ -55,3 +55,70 @@ def test_finding1_explicit_days_still_overrides_floor():
     assert _window_start(3, _days_ago(1)) == _days_ago(3)
 
 
+# --- Находка 2: last_synced не валидируется ---------------------------------------
+
+
+def test_finding2_corrupted_last_synced_raises_named_ktalk_error(monkeypatch, tmp_path, capsys):
+    from ktalk_cli.cli import main
+    from ktalk_cli.registry import Registry
+
+    db = tmp_path / "r.db"
+    with Registry(db) as reg:
+        reg.set_meta("last_synced", "not-a-date")
+
+    for name in (
+        "KTALK_SESSION_TOKEN",
+        "KTALK_PERSONAL_API_KEY",
+        "KTALK_REGISTRY_DB",
+        "KTALK_BASE_URL",
+        "KTALK_TOKEN_FILE",
+    ):
+        monkeypatch.delenv(name, raising=False)
+
+    rc = main(["--db", str(db), "sync", "--json"])
+    err = capsys.readouterr().err
+    assert rc != 0
+    assert "last_synced" in err, (
+        "отказ обязан назвать повреждённое поле по имени (находка code-review 2)"
+    )
+
+
+@pytest.mark.httpx_mock(assert_all_responses_were_requested=False)
+def test_finding2_future_last_synced_does_not_silently_report_success(
+    monkeypatch, tmp_path, httpx_mock, capsys
+):
+    """Значение из будущего не должно давать пустое окно, тихо отрапортованное
+    как успех — команда обязана сообщить о неправдоподобном значении."""
+    from ktalk_cli.token_file import write_token
+    from ktalk_cli.cli import main
+    from ktalk_cli.registry import Registry
+
+    for name in (
+        "KTALK_SESSION_TOKEN",
+        "KTALK_PERSONAL_API_KEY",
+        "KTALK_REGISTRY_DB",
+        "KTALK_BASE_URL",
+        "KTALK_TOKEN_FILE",
+    ):
+        monkeypatch.delenv(name, raising=False)
+    write_token("FILEtoken00000000001a")
+    root = Path(os.environ["XDG_CONFIG_HOME"]) / "ktalk-mcp"
+    root.mkdir(parents=True, exist_ok=True)
+    (root / "config.toml").write_text(
+        'schema_version = 1\n\n[talk]\nbase_url = "https://test.ktalk.ru"\n',
+        encoding="utf-8",
+    )
+
+    db = tmp_path / "r.db"
+    with Registry(db) as reg:
+        reg.set_meta("last_synced", _days_ago(-30))  # будущее
+
+    # старое поведение доходит до сетевого вызова (окно не проверяется) —
+    # мок нужен и на красной, и на зелёной версии теста
+    httpx_mock.add_response(json={"recordings": []})
+    rc = main(["--db", str(db), "sync", "--json"])
+    err = capsys.readouterr().err
+    assert rc != 0, "значение из будущего не должно молча отрапортовать успех"
+    assert "last_synced" in err, "отказ обязан назвать поле, а не молчать"
+
+
