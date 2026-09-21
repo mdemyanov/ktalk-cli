@@ -69,8 +69,14 @@ def classify_response(response: object) -> None:
     `contour_diagnostics._status_hint`."""
     status = response.status_code  # type: ignore[attr-defined]
     if status == 401:
+        from ktalk_cli.config import _with_legacy_notice
+
         raise _auth_error(
-            "Токен сессии истёк или невалиден. Обновите его: `ktalk token set -` (или переменную KTALK_SESSION_TOKEN, если она задана) — см. README.", 401
+            _with_legacy_notice(
+                "Токен сессии истёк или невалиден. Обновите его: "
+                "`ktalk token set -` (см. README)."
+            ),
+            401,
         )
     if status == 403:
         # У сессионного токена нет понятия scope, но 403 — это не 401. ADR-003
