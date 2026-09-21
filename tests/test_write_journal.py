@@ -37,9 +37,26 @@ _MEETING_ARGS = [
 
 def _run(argv, monkeypatch=None):
     if monkeypatch is not None:
-        monkeypatch.setenv("KTALK_BASE_URL", "https://test.ktalk.ru")
-        monkeypatch.setenv("KTALK_SESSION_TOKEN", "super-secret-session-value")
-        monkeypatch.delenv("KTALK_PERSONAL_API_KEY", raising=False)
+        # ADR-027: env-сетап снят — рабочая конфигурация пишется файлами.
+        # Секретное значение кладётся в ФАЙЛ токена (не переменную): предмет
+        # тестов журнала — отсутствие секрета в записях — сохранён на том же
+        # значении, ветка `settings.ktalk_session_token` в `redact_secrets`
+        # по-прежнему упражняется.
+        for name in ("KTALK_SESSION_TOKEN", "KTALK_PERSONAL_API_KEY", "KTALK_REGISTRY_DB",
+                     "KTALK_BASE_URL", "KTALK_TOKEN_FILE"):
+            monkeypatch.delenv(name, raising=False)
+        import os
+        from pathlib import Path
+
+        root = Path(os.environ["XDG_CONFIG_HOME"]) / "ktalk-mcp"
+        root.mkdir(parents=True, exist_ok=True)
+        token = root / "token"
+        token.write_text("super-secret-session-value", encoding="utf-8")
+        token.chmod(0o600)
+        (root / "config.toml").write_text(
+            'schema_version = 1\n\n[talk]\nbase_url = "https://test.ktalk.ru"\n',
+            encoding="utf-8",
+        )
     from ktalk_cli.cli import main
 
     return main(["--db", BAD_DB, *argv])

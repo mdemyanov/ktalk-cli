@@ -177,23 +177,20 @@ def test_migrate_dry_run_json(tmp_path, capsys):
         assert reg.list_recordings() == []  # dry-run wrote nothing
 
 
-def test_sync_inserts_dedups_and_expires(tmp_path, capsys, monkeypatch, httpx_mock):
-    monkeypatch.setenv("KTALK_BASE_URL", "https://test.ktalk.ru")
-    monkeypatch.setenv("KTALK_SESSION_TOKEN", "tok")
-    # Изоляция от ADR-003: KTALK_PERSONAL_API_KEY теперь тоже читается Settings и
-    # побеждает по приоритету — тест должен оставаться session-режимным независимо
-    # от окружения, в котором запускается (напр. реальный ключ, оставленный зондом).
-    monkeypatch.delenv("KTALK_PERSONAL_API_KEY", raising=False)
-    monkeypatch.delenv("KTALK_REGISTRY_DB", raising=False)
-
+def test_sync_inserts_and_dedups(tmp_path, capsys, monkeypatch, httpx_mock, file_config):
+    """Переписан на файловый контур (ADR-027) и снятие экспирации (FR-F):
+    sync только добавляет отсутствующие записи и обновляет не-статусные поля
+    существующих — предмет «дедуп/upsert» не менялся; побочного списания
+    `new` → `skipped` больше нет ни при каком возрасте записи, поэтому старая
+    запись `old` обязана СОХРАНИТЬ статус `new` (было: попадала в `expired`)."""
     db = tmp_path / "r.db"
-    # Dates are relative to today: expiry compares against date.today(), so hardcoded
-    # fixtures rot — a "fresh" recording eventually drifts past the --days window.
+    # Dates are relative to today: hardcoded fixtures rot over time.
     today = date.today()
     yesterday = (today - timedelta(days=1)).isoformat()
     long_ago = (today - timedelta(days=200)).isoformat()
 
-    # Pre-seed an old 'new' recording that must expire, plus one that will be re-synced.
+    # Pre-seed an old 'new' recording (must keep its status — ADR-027 FR-F),
+    # plus one that will be re-synced.
     from ktalk_cli.registry import Registry
 
     with Registry(db) as reg:
@@ -231,15 +228,16 @@ def test_sync_inserts_dedups_and_expires(tmp_path, capsys, monkeypatch, httpx_mo
     rc = main(["--db", str(db), "sync", "--days", "7", "--json"])
     assert rc == 0
     out = json.loads(capsys.readouterr().out)
-    assert out["expired"] == ["old"]
+    assert "expired" not in out  # FR-F/AC-14: ключа нет — смены статуса не происходит
     assert out["inserted"] == 1
     assert out["updated"] == 1
 
     with Registry(db) as reg:
         assert reg.get_recording("fresh")["status"] == "new"
+        # FR-F/AC-13: запись старше окна sync не списывается — статус нетронут.
+        assert reg.get_recording("old")["status"] == "new"
         assert reg.get_recording("dup")["status"] == "done"  # status preserved
         assert reg.get_recording("dup")["name"] == "Existing renamed"  # content updated
-        assert reg.get_recording("old")["status"] == "skipped"
         assert reg.get_meta("sync_count") == "1"
 
 

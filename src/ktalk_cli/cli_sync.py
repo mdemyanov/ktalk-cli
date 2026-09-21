@@ -13,7 +13,13 @@ import sys
 from datetime import date, timedelta
 
 from ktalk_cli.client import AuthStatus, KTalkClient, KTalkError
-from ktalk_cli.config import KTalkConfigError, Settings, redact_secrets
+from ktalk_cli.config import (
+    KTalkConfigError,
+    Settings,
+    detect_legacy_config,
+    legacy_config_notice,
+    redact_secrets,
+)
 from ktalk_cli.enrichment import enrich_batch, map_participants
 from ktalk_cli.pagination import clip_to_window, paginate_pages, skip_pages
 from ktalk_cli.reconciliation import dry_run_report, recording_ids
@@ -23,24 +29,42 @@ _AUTH_ERRORS = (KTalkError, KTalkConfigError)
 
 _STATUSES = ("new", "processing", "done", "skipped", "partial")
 
+_FIRST_SYNC_FALLBACK_DAYS = 90  # решение с запасом, не замер — ADR-027 п.4
+_SYNC_OVERLAP_DAYS = 1  # запас на задержку появления записи в выдаче API — ADR-027 п.4
+
 
 def _print_json(data) -> None:
     print(json.dumps(data, ensure_ascii=False, indent=2))
 
 
-def _window_start(days: int) -> str:
-    """Нижняя граница окна `--days` в формате YYYY-MM-DD."""
-    return (date.today() - timedelta(days=days)).isoformat()
+def _window_start(days: int | None, last_synced: str | None) -> str:
+    """Нижняя граница окна sync в формате YYYY-MM-DD (ADR-027 п.4, FR-G).
+
+    Явный `--days N` полностью перекрывает оба остальных случая (FR-G AC2,
+    регрессия). Без него — `last_synced` минус суточный запас: запись,
+    родившаяся накануне `last_synced`, но появившаяся в выдаче API с задержкой
+    обработки, не теряется, а повторная выборка уже известного `recording_id`
+    не создаёт дубликата (`upsert_recording` матчит по первичному ключу).
+    Пустой `last_synced` (первый запуск) — фолбэк 90 дней: цена завышения —
+    лишние страницы пагинации (та же идемпотентность upsert), цена занижения —
+    ровно дефект, который открыл это требование.
+    """
+    if days is not None:
+        return (date.today() - timedelta(days=days)).isoformat()
+    if last_synced:
+        return (
+            date.fromisoformat(last_synced) - timedelta(days=_SYNC_OVERLAP_DAYS)
+        ).isoformat()
+    return (date.today() - timedelta(days=_FIRST_SYNC_FALLBACK_DAYS)).isoformat()
 
 
 async def _fetch_recordings(
-    days: int, *, enrich: bool = False
+    start_from: str, *, enrich: bool = False
 ) -> tuple[list[dict], dict[str, list[dict]]]:
     """Обходит окно дат через `pagination.py` (FR-14: skip/token по режиму, клэмп
     1-100). `enrich=True` дополнительно дообогащает участников (FR-8) — пропущено
     для `--dry-run`."""
     settings = Settings()
-    start_from = _window_start(days)
     out: list[dict] = []
     async with KTalkClient.from_settings(settings) as client:
 
@@ -72,11 +96,12 @@ def _sync_dry_run(reg: Registry, recordings: list[dict], args) -> int:
     """FR-15: сверка id без записи в реестр — гейт перед первым боевым api-key sync.
 
     Сравнивается одно и то же окно с обеих сторон. Реестр хранит всю историю
-    (в боевом домене ~1316 строк), а из API приходит только окно `--days`;
+    (в боевом домене ~1316 строк), а из API приходит только окно выборки;
     сравнение окна со всей историей давало бы сотни ложных «пропавших» записей
-    и предохранитель, который срабатывает всегда, то есть не работает.
+    и предохранитель, который срабатывает всегда, то есть не работает. Окно
+    сверки — то же `_window_start`, что окно выборки (ADR-027 п.4).
     """
-    start_from = _window_start(args.days)
+    start_from = _window_start(args.days, reg.get_meta("last_synced"))
     existing_ids = [
         r["recording_id"] for r in reg.list_recordings() if (r["date"] or "") >= start_from
     ]
@@ -89,8 +114,14 @@ def _sync_dry_run(reg: Registry, recordings: list[dict], args) -> int:
 
 
 def cmd_sync(reg: Registry, args) -> int:
+    # ADR-027 п.4: `last_synced` читается ДО выборки — meta пишется только
+    # ПОСЛЕ успешного sync, значит для текущего прогона значение всегда
+    # предыдущего запуска, гонки внутри одного процесса нет.
+    start_from = _window_start(args.days, reg.get_meta("last_synced"))
     try:
-        recordings, enriched = asyncio.run(_fetch_recordings(args.days, enrich=not args.dry_run))
+        recordings, enriched = asyncio.run(
+            _fetch_recordings(start_from, enrich=not args.dry_run)
+        )
     except _AUTH_ERRORS as exc:
         print(redact_secrets(str(exc)), file=sys.stderr)
         return 1
@@ -111,7 +142,6 @@ def cmd_sync(reg: Registry, args) -> int:
             inserted += 1
         else:
             updated += 1
-    expired = reg.expire_new(days=args.days)
     count = int(reg.get_meta("sync_count") or "0") + 1
     reg.set_meta("sync_count", str(count))
     reg.set_meta("last_synced", date.today().isoformat())
@@ -119,12 +149,13 @@ def cmd_sync(reg: Registry, args) -> int:
     if args.json:
         recs = reg.list_recordings()
         stats = {s: sum(1 for r in recs if r["status"] == s) for s in _STATUSES}
+        # ADR-027 п.4 (FR-F): ключа `expired` нет — смены статуса как побочного
+        # эффекта чтения больше не происходит (`expire_new` снят целиком).
         _print_json(
             {
                 "synced": len(recordings),
                 "inserted": inserted,
                 "updated": updated,
-                "expired": expired,
                 "stats": stats,
             }
         )
@@ -144,11 +175,20 @@ def cmd_auth_status(reg: Registry, args) -> int:
     # FR-44: отказ пробного запроса — часть результата диагностики, не сбой самой
     # команды. Оба канала, которыми потребитель может прочитать отказ, обязаны
     # сигналить его независимо: `alive` в теле ответа И код возврата процесса.
-    data = {"alive": status.alive, "note": status.note}
+    # FR-D (ADR-027 п.3): обнаруженные снятые переменные называются по имени
+    # (значений нет ни в каком виде), информационно — код возврата не меняют.
+    data = {
+        "alive": status.alive,
+        "note": status.note,
+        "legacy_env": detect_legacy_config(),
+    }
     if args.json:
         _print_json(data)
         return 0 if status.alive else 1
     print(f"alive: {status.alive}")
     if status.note:
         print(f"note: {status.note}")
+    notice = legacy_config_notice()
+    if notice is not None:
+        print(redact_secrets(notice), file=sys.stderr)
     return 0 if status.alive else 1

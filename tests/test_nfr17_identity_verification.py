@@ -101,10 +101,10 @@ BASE_URL = "https://test.ktalk.ru"
 
 
 @pytest.fixture(autouse=True)
-def _session_env(monkeypatch):
-    monkeypatch.setenv("KTALK_BASE_URL", BASE_URL)
-    monkeypatch.setenv("KTALK_SESSION_TOKEN", "tok-nfr17")
-    monkeypatch.delenv("KTALK_PERSONAL_API_KEY", raising=False)
+def _session_files(file_config):
+    """ADR-027: env-сетап `_session_env` заменён файловым контуром (фикстура
+    `file_config` из conftest: файл токена + `config.toml`, адрес = BASE_URL) —
+    переменные `KTALK_*` сняты и не читаются ни на одном шаге."""
 
 
 def _run(argv, monkeypatch):

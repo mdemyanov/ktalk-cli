@@ -162,24 +162,10 @@ def test_set_vault_id(tmp_path: Path):
         with pytest.raises(KeyError):
             reg.set_vault_id("a", "999", "x")
 
-
-def test_expire_new_boundary_exactly_7_days(tmp_path: Path):
-    from ktalk_cli.registry import Registry
-
-    with Registry(tmp_path / "r.db") as reg:
-        # now = 2026-06-25, days = 7 -> cutoff 2026-06-18
-        reg.upsert_recording(_rec("keep", date="2026-06-18"), now="2026-06-18")  # age 7
-        reg.upsert_recording(_rec("gone", date="2026-06-17"), now="2026-06-17")  # age 8
-        reg.upsert_recording(_rec("fresh", date="2026-06-25"), now="2026-06-25")
-        reg.upsert_recording(_rec("done", date="2026-06-10"), now="2026-06-10")
-        reg.set_status("done", "done")  # not 'new' -> never expired
-
-        expired = reg.expire_new(now="2026-06-25", days=7)
-        assert expired == ["gone"]
-        assert reg.get_recording("keep")["status"] == "new"
-        assert reg.get_recording("gone")["status"] == "skipped"
-        assert reg.get_recording("gone")["processed_at"] == "2026-06-25"
-        assert reg.get_recording("done")["status"] == "done"
+# ADR-027 п.4 (FR-F): `Registry.expire_new` удалён вместе с механизмом списания —
+# тест `test_expire_new_boundary_exactly_7_days` снят вместе с методом; предмет
+# «sync не меняет статус существующей записи» покрыт AC-13 в
+# `tests/test_sync_honest_window.py`.
 
 
 def test_concurrent_writers_both_persist(tmp_path: Path):

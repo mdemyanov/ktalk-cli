@@ -5,15 +5,16 @@ removed personal-key variable is never silent» (5 сценариев) — ис�
 `content/30-requirements/single-auth-mode.md` FR-43, issue #10.
 
 Проверка ведётся ЧЕРЕЗ CLI (`ktalk_cli.cli.main`, `capsys`), не через прямой импорт
-`warn_if_legacy_key_present` — поведение (что видит вызывающий на stderr), не
-внутренняя точка вызова (ADR-025-spec называет функцию как один из возможных
-вариантов реализации, не как контракт вызывающей стороны).
+функции уведомления — поведение (что видит вызывающий на stderr), не внутренняя точка
+вызова (ADR-025-spec называет функцию как один из возможных вариантов реализации,
+не как контракт вызывающей стороны).
 
-Красные по замыслу: сегодня в дереве нет никакого кода, печатающего предупреждение
-об обнаружении `KTALK_PERSONAL_API_KEY` — переменная читается молча и используется
-как credential. Тесты падают на `AssertionError` (отсутствие ожидаемой строки/
-неверный счётчик), не на импорте — используются только существующие
-`ktalk_cli.cli.main`/`Settings`.
+Редакция ADR-027 (единый механизм, FR-D): точка предупреждения обобщена с одной
+переменной на все пять снятых (`legacy_config_notice` в `cli.py::main()`), текст —
+«Обнаружены снятые переменные конфигурации: … заданы, но больше не читаются»
+(формулировка зафиксирована ADR-027-spec); сетап аутентификации — файловый контур
+(`file_config`: файл токена + `config.toml`), переменные окружения как источник
+значения сняты целиком.
 """
 
 from __future__ import annotations
@@ -31,14 +32,12 @@ def _count_marker(text: str) -> int:
 
 
 def test_fr43_1_warning_printed_once_for_single_request_command(
-    monkeypatch, tmp_path, httpx_mock: HTTPXMock, capsys
+    monkeypatch, tmp_path, httpx_mock: HTTPXMock, capsys, file_config
 ):
     """Scenario «The warning fires once per invocation...» (случай одного запроса):
     `auth-status` — один пробный запрос -> ровно одна строка предупреждения, команда
-    завершается штатно (не блокируется предупреждением)."""
-    monkeypatch.setenv("KTALK_BASE_URL", "https://test.ktalk.ru")
+    завершается штатно (не блокируется предупреждением, FR-D)."""
     monkeypatch.setenv("KTALK_PERSONAL_API_KEY", "pk-legacy-1")
-    monkeypatch.setenv("KTALK_SESSION_TOKEN", "sess-active-warn-0001")
     httpx_mock.add_response(json={"recordings": []})  # проба list_recordings(top=1)
 
     from ktalk_cli.cli import main
@@ -47,11 +46,12 @@ def test_fr43_1_warning_printed_once_for_single_request_command(
 
     captured = capsys.readouterr()
     assert _count_marker(captured.err) == 1
+    assert "больше не читаются" in captured.err
     assert rc == 0
 
 
 def test_fr43_2_warning_printed_once_not_per_request_multi_request_sync(
-    monkeypatch, tmp_path, httpx_mock: HTTPXMock, capsys
+    monkeypatch, tmp_path, httpx_mock: HTTPXMock, capsys, file_config
 ):
     """Scenario «The warning fires once per invocation, not once per request»:
     `sync` с пагинацией (2 HTTP-запроса за вызов) -> предупреждение всё равно одно.
@@ -60,9 +60,7 @@ def test_fr43_2_warning_printed_once_not_per_request_multi_request_sync(
     сняла api-key-ветку `entities`/`nextPageToken` целиком): полная страница из
     `page_size=100` записей (`pagination.skip_pages`) заставляет обход запросить
     вторую, пустую страницу — ровно 2 HTTP-запроса за вызов."""
-    monkeypatch.setenv("KTALK_BASE_URL", "https://test.ktalk.ru")
     monkeypatch.setenv("KTALK_PERSONAL_API_KEY", "pk-legacy-2")
-    monkeypatch.setenv("KTALK_SESSION_TOKEN", "sess-active-warn-0002")
     monkeypatch.delenv("KTALK_REGISTRY_DB", raising=False)
 
     today = date.today().isoformat()
@@ -91,9 +89,11 @@ def test_fr43_2_warning_printed_once_not_per_request_multi_request_sync(
 
 def test_fr43_3_no_warning_when_variable_absent(monkeypatch, tmp_path, capsys):
     """Scenario «Absence of the variable produces no warning» — регрессия: нет
-    переменной -> нет упоминания вовсе, на любой команде."""
+    переменной -> нет упоминания вовсе, на любой команде.
+
+    Редакция ADR-027: `KTALK_TOKEN_FILE`-изоляция снята за ненадобностью
+    (conftest изолирует `XDG_CONFIG_HOME`, файла токена нет по построению)."""
     monkeypatch.delenv("KTALK_PERSONAL_API_KEY", raising=False)
-    monkeypatch.setenv("KTALK_TOKEN_FILE", str(tmp_path / "no-such-token-file"))
     monkeypatch.setenv("KTALK_SESSION_TOKEN", "sess-active-warn-0003")
 
     from ktalk_cli.cli import main
@@ -110,12 +110,17 @@ def test_fr43_4_warning_plus_config_error_when_no_session_credential_resolves(
 ):
     """Scenario «No session credential and the legacy variable set still yields the
     configuration error, plus the warning»: предупреждение печатается, И команда
-    всё равно отказывает конфигурационной ошибкой (не подменяет отсутствие
-    рабочего credential). Счётчик маркера остаётся 1 — если бы отказ ТОЖЕ называл
-    `KTALK_PERSONAL_API_KEY` (FR-42 AC3 нарушена), счётчик стал бы 2."""
-    monkeypatch.setenv("KTALK_TOKEN_FILE", str(tmp_path / "no-such-token-file"))
+    всё равно отказывает конфигурационной ошибкой с точной командой восстановления
+    (не подменяет отсутствие рабочего credential).
+
+    Редакция ADR-027 (FR-D, п.3 спеки): уведомление о снятой переменной печатается
+    из `main()` И дополняет текст самого отказа (`_with_legacy_notice`) — счётчик
+    строк с маркером поэтому больше не 1, и это по дизайну: обе точки названы
+    спекой явно. Предмет сценария — «предупреждение не заменяет отказ» — сохранён.
+    """
     monkeypatch.setenv("KTALK_PERSONAL_API_KEY", "pk-legacy-4")
     monkeypatch.delenv("KTALK_SESSION_TOKEN", raising=False)
+    monkeypatch.chdir(tmp_path)
 
     from ktalk_cli.cli import main
 
@@ -123,20 +128,19 @@ def test_fr43_4_warning_plus_config_error_when_no_session_credential_resolves(
 
     captured = capsys.readouterr()
     assert rc != 0
-    assert "KTALK_SESSION_TOKEN" in captured.err
-    assert _count_marker(captured.err) == 1
+    assert "ktalk token set" in captured.err
+    assert MARKER in captured.err
+    assert "больше не читаются" in captured.err
 
 
 def test_fr43_5_warning_never_leaks_variable_value_full_or_tail(
-    monkeypatch, tmp_path, httpx_mock: HTTPXMock, capsys
+    monkeypatch, tmp_path, httpx_mock: HTTPXMock, capsys, file_config
 ):
     """Scenario «The warning never carries the variable's value» — не целиком, не
     хвостом (частичным совпадением). Тест-носитель FR-43 AC4 требования: барьер
     `redact_secrets` + представительный сценарий, парный с `tests/test_secret_masking.py`."""
     secret = "pk-super-secret-tail-9f8e7d6c5b4a"
-    monkeypatch.setenv("KTALK_BASE_URL", "https://test.ktalk.ru")
     monkeypatch.setenv("KTALK_PERSONAL_API_KEY", secret)
-    monkeypatch.setenv("KTALK_SESSION_TOKEN", "sess-active-warn-0005")
     httpx_mock.add_response(json={"recordings": []})
 
     from ktalk_cli.cli import main

@@ -3,25 +3,45 @@ from pathlib import Path
 import pytest
 
 
-def test_settings_loads_from_env(monkeypatch):
-    monkeypatch.setenv("KTALK_SESSION_TOKEN", "test-token-123")
-    monkeypatch.setenv("KTALK_BASE_URL", "https://custom.ktalk.ru")
+def test_settings_loads_from_files(monkeypatch, tmp_path):
+    """Переписан с env-контура на файловый (ADR-027): `KTALK_SESSION_TOKEN`/
+    `KTALK_BASE_URL` больше не читаются — источники значений теперь файл токена
+    и `config.toml`, записанные `ktalk token set`/`ktalk config set base-url`.
+    Предмет теста не менялся: модель подхватывает оба значения из своих
+    читаемых источников."""
+    monkeypatch.chdir(tmp_path)  # чтобы не подхватился .env репозитория
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "xdg"))
+    from ktalk_cli.token_file import write_token
+
+    write_token("FILEtoken00000000001a")
+    root = tmp_path / "xdg" / "ktalk-mcp"
+    root.mkdir(parents=True, exist_ok=True)
+    (root / "config.toml").write_text(
+        'schema_version = 1\n\n[talk]\nbase_url = "https://custom.ktalk.ru"\n',
+        encoding="utf-8",
+    )
 
     from ktalk_cli.config import Settings
 
     settings = Settings()
-    assert settings.ktalk_session_token == "test-token-123"
+    assert settings.ktalk_session_token == "FILEtoken00000000001a"
     assert settings.ktalk_base_url == "https://custom.ktalk.ru"
 
 
-def test_settings_default_base_url(monkeypatch):
-    monkeypatch.setenv("KTALK_SESSION_TOKEN", "test-token-123")
+def test_settings_no_default_base_url_without_config_toml(monkeypatch, tmp_path):
+    """ADR-027 п.2: плейсхолдерный дефолт `https://your-domain.ktalk.ru` снят —
+    он и был дефектом FR-B (команда работала на фальшдомене молча). Без
+    `config.toml` поле остаётся None, а обращение к `base_url` — честный отказ
+    с точной командой восстановления (FR-E)."""
     monkeypatch.delenv("KTALK_BASE_URL", raising=False)
+    monkeypatch.chdir(tmp_path)
 
-    from ktalk_cli.config import Settings
+    from ktalk_cli.config import KTalkConfigError, Settings
 
     settings = Settings()
-    assert settings.ktalk_base_url == "https://your-domain.ktalk.ru"
+    assert settings.ktalk_base_url is None
+    with pytest.raises(KTalkConfigError, match="ktalk config set base-url"):
+        _ = settings.base_url
 
 
 def test_settings_requires_session_token(monkeypatch):
@@ -57,11 +77,17 @@ def test_resolve_db_path_default(monkeypatch, tmp_path):
     assert resolve_db_path() == resolve_store_root() / "registry.db"
 
 
-def test_resolve_db_path_env(monkeypatch):
+def test_resolve_db_path_env(monkeypatch, tmp_path):
+    """Переписан на отрицание (ADR-027, FR-C): среднего члена приоритета
+    `KTALK_REGISTRY_DB` больше нет — заданная переменная не влияет на
+    резолвленный путь, без `--db`/конфига хозяина резолвится машинный дефолт."""
     monkeypatch.setenv("KTALK_REGISTRY_DB", "/tmp/from-env.db")
+    monkeypatch.delenv("XDG_DATA_HOME", raising=False)
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
     from ktalk_cli.config import resolve_db_path
+    from ktalk_cli.store import resolve_store_root
 
-    assert resolve_db_path() == Path("/tmp/from-env.db")
+    assert resolve_db_path() == resolve_store_root() / "registry.db"
 
 
 def test_resolve_db_path_flag_wins(monkeypatch):
@@ -71,9 +97,10 @@ def test_resolve_db_path_flag_wins(monkeypatch):
     assert resolve_db_path("/tmp/from-flag.db") == Path("/tmp/from-flag.db")
 
 
-# --- FR-23 AC-1..3: приоритет расширен четвёртым источником (host_config,
-# SA-003/ktalk-plugin-spec.md) между KTALK_REGISTRY_DB и машинным дефолтом
-# (ADR-013 §3). resolve_db_path принимает уже распарсенный HostConfig | None —
+# --- FR-23 AC-1..3: приоритет `--db` > host_config > машинный дефолт
+# (SA-003/ktalk-plugin-spec.md; ADR-013 §3 в редакции ADR-027 — средний член
+# `KTALK_REGISTRY_DB` снят, переменная больше не читается ни на одном шаге).
+# resolve_db_path принимает уже распарсенный HostConfig | None —
 # discovery не выполняет сам (host_config.py — отдельный модуль).
 
 
@@ -90,8 +117,8 @@ def _host_config_with_db_path(db_path: str):
     return HostConfig(registry={"db_path": db_path})
 
 
-def test_ac_fr23_1_all_four_sources_given_flag_wins(monkeypatch):
-    monkeypatch.setenv("KTALK_REGISTRY_DB", "/tmp/from-env.db")
+def test_ac_fr23_1_all_sources_given_flag_wins(monkeypatch):
+    monkeypatch.setenv("KTALK_REGISTRY_DB", "/tmp/from-env.db")  # снята (ADR-027), на исход не влияет
     from ktalk_cli.config import resolve_db_path
 
     host_config = _host_config_with_db_path("/tmp/from-host-config.db")
@@ -100,12 +127,16 @@ def test_ac_fr23_1_all_four_sources_given_flag_wins(monkeypatch):
     )
 
 
-def test_ac_fr23_2_flag_absent_env_and_host_config_given_env_wins(monkeypatch):
+def test_ac_fr23_2_flag_absent_env_and_host_config_given_host_config_wins(monkeypatch):
+    """Переписан на новый приоритет (ADR-027, FR-C): `KTALK_REGISTRY_DB` задана
+    и отличается от `.ktalk.toml` — резолвится путь хост-конфига, переменная не
+    читается ни на одном шаге (среднего члена приоритета ADR-013 §3 больше
+    нет). Предмет теста — вторая ступень приоритета после `--db`."""
     monkeypatch.setenv("KTALK_REGISTRY_DB", "/tmp/from-env.db")
     from ktalk_cli.config import resolve_db_path
 
     host_config = _host_config_with_db_path("/tmp/from-host-config.db")
-    assert resolve_db_path(None, host_config=host_config) == Path("/tmp/from-env.db")
+    assert resolve_db_path(None, host_config=host_config) == Path("/tmp/from-host-config.db")
 
 
 def test_ac_fr23_3_only_host_config_given_host_config_wins_over_machine_default(
@@ -120,14 +151,14 @@ def test_ac_fr23_3_only_host_config_given_host_config_wins_over_machine_default(
     assert resolved != Path("95_TRANSCRIPTS/.registry.db")  # не старый дефолт
 
 
-def test_resolve_db_path_none_of_the_four_sources_falls_through_to_machine_default(
+def test_resolve_db_path_none_of_the_sources_falls_through_to_machine_default(
     monkeypatch,
 ):
-    """FR-22 AC-1: без --db/env/конфига хозяина — машинный дефолт, не
+    """FR-22 AC-1: без --db/конфига хозяина — машинный дефолт, не
     95_TRANSCRIPTS/.registry.db (профиль изменений ktalk-plugin.md).
     Машинный дефолт сам — ответственность `store.resolve_store_root` (FR-22),
     здесь только фиксируется, что resolve_db_path больше не возвращает
-    относительный дефолт cwd, когда ни один из четырёх источников не задан."""
+    относительный дефолт cwd, когда ни один из источников не задан."""
     monkeypatch.delenv("KTALK_REGISTRY_DB", raising=False)
     from ktalk_cli.config import resolve_db_path
 

@@ -58,17 +58,14 @@ async def test_secret_not_in_generic_exception_str_or_repr(httpx_mock: HTTPXMock
 
 
 def test_secret_not_in_cli_text_output(
-    tmp_path, monkeypatch, httpx_mock: HTTPXMock, capsys
+    tmp_path, monkeypatch, httpx_mock: HTTPXMock, capsys, file_config
 ):
     """Значение ключа не попадает в stdout/stderr CLI при ошибке (текстовый режим)."""
-    monkeypatch.setenv("KTALK_BASE_URL", "https://test.ktalk.ru")
     monkeypatch.setenv("KTALK_PERSONAL_API_KEY", SECRET)
-    # ADR-025: сама переменная больше не credential — сетевой вызов (и 401 ниже)
-    # достижим только под сессионным токеном; тест по-прежнему проверяет, что
-    # значение СНЯТОЙ переменной (SECRET) не утекает, включая её однократное
-    # предупреждение (FR-43), в присутствии рабочей сессии.
-    monkeypatch.setenv("KTALK_SESSION_TOKEN", "sess-network-reachable-0001")
-    monkeypatch.delenv("KTALK_REGISTRY_DB", raising=False)
+    # ADR-027: значение СНЯТОЙ переменной (SECRET) не утекает, включая единое
+    # уведомление (FR-D), в присутствии рабочей файловой конфигурации
+    # (`file_config`: файл токена + config.toml — env-сетап снят, переменные
+    # не читаются ни на одном шаге).
     httpx_mock.add_response(status_code=401)
 
     from ktalk_cli.cli import main
@@ -82,17 +79,14 @@ def test_secret_not_in_cli_text_output(
 
 
 def test_secret_not_in_cli_json_output(
-    tmp_path, monkeypatch, httpx_mock: HTTPXMock, capsys
+    tmp_path, monkeypatch, httpx_mock: HTTPXMock, capsys, file_config
 ):
     """Значение ключа не попадает в stdout/stderr CLI при ошибке, включая --json-вывод."""
-    monkeypatch.setenv("KTALK_BASE_URL", "https://test.ktalk.ru")
     monkeypatch.setenv("KTALK_PERSONAL_API_KEY", SECRET)
-    # ADR-025: сама переменная больше не credential — сетевой вызов (и 401 ниже)
-    # достижим только под сессионным токеном; тест по-прежнему проверяет, что
-    # значение СНЯТОЙ переменной (SECRET) не утекает, включая её однократное
-    # предупреждение (FR-43), в присутствии рабочей сессии.
-    monkeypatch.setenv("KTALK_SESSION_TOKEN", "sess-network-reachable-0001")
-    monkeypatch.delenv("KTALK_REGISTRY_DB", raising=False)
+    # ADR-027: значение СНЯТОЙ переменной (SECRET) не утекает, включая единое
+    # уведомление (FR-D), в присутствии рабочей файловой конфигурации
+    # (`file_config`: файл токена + config.toml — env-сетап снят, переменные
+    # не читаются ни на одном шаге).
     httpx_mock.add_response(status_code=401)
 
     from ktalk_cli.cli import main
@@ -114,10 +108,21 @@ def test_session_secret_not_in_cli_text_output(
     `settings.ktalk_session_token` в `redact_secrets` остаётся непокрытой мутационно (найдено
     QA-runner: удаление этого элемента кортежа не красит ни один существующий тест, хотя
     session-режим — штатный путь эпика 0.5.0/0.6.0, не гипотетический)."""
-    monkeypatch.setenv("KTALK_BASE_URL", "https://test.ktalk.ru")
-    monkeypatch.setenv("KTALK_SESSION_TOKEN", SESSION_SECRET)
-    monkeypatch.delenv("KTALK_PERSONAL_API_KEY", raising=False)
-    monkeypatch.delenv("KTALK_REGISTRY_DB", raising=False)
+    # ADR-027: SESSION_SECRET кладётся в ФАЙЛ токена (единственный читаемый
+    # источник), не в переменную — ветка `settings.ktalk_session_token` в
+    # `redact_secrets` упражняется на том же значении.
+    import os
+    from pathlib import Path
+
+    root = Path(os.environ["XDG_CONFIG_HOME"]) / "ktalk-mcp"
+    root.mkdir(parents=True, exist_ok=True)
+    token = root / "token"
+    token.write_text(SESSION_SECRET, encoding="utf-8")
+    token.chmod(0o600)
+    (root / "config.toml").write_text(
+        'schema_version = 1\n\n[talk]\nbase_url = "https://test.ktalk.ru"\n',
+        encoding="utf-8",
+    )
     httpx_mock.add_response(status_code=401)
 
     from ktalk_cli.cli import main
@@ -134,10 +139,21 @@ def test_session_secret_not_in_cli_json_output(
     tmp_path, monkeypatch, httpx_mock: HTTPXMock, capsys
 ):
     """Тот же случай, что выше, в `--json`-режиме."""
-    monkeypatch.setenv("KTALK_BASE_URL", "https://test.ktalk.ru")
-    monkeypatch.setenv("KTALK_SESSION_TOKEN", SESSION_SECRET)
-    monkeypatch.delenv("KTALK_PERSONAL_API_KEY", raising=False)
-    monkeypatch.delenv("KTALK_REGISTRY_DB", raising=False)
+    # ADR-027: SESSION_SECRET кладётся в ФАЙЛ токена (единственный читаемый
+    # источник), не в переменную — ветка `settings.ktalk_session_token` в
+    # `redact_secrets` упражняется на том же значении.
+    import os
+    from pathlib import Path
+
+    root = Path(os.environ["XDG_CONFIG_HOME"]) / "ktalk-mcp"
+    root.mkdir(parents=True, exist_ok=True)
+    token = root / "token"
+    token.write_text(SESSION_SECRET, encoding="utf-8")
+    token.chmod(0o600)
+    (root / "config.toml").write_text(
+        'schema_version = 1\n\n[talk]\nbase_url = "https://test.ktalk.ru"\n',
+        encoding="utf-8",
+    )
     httpx_mock.add_response(status_code=401)
 
     from ktalk_cli.cli import main
@@ -151,17 +167,14 @@ def test_session_secret_not_in_cli_json_output(
 
 
 def test_secret_not_in_auth_status_cli_output(
-    tmp_path, monkeypatch, httpx_mock: HTTPXMock, capsys
+    tmp_path, monkeypatch, httpx_mock: HTTPXMock, capsys, file_config
 ):
     """`ktalk auth-status --json` (NEW команда) не утекает ключом даже на сетевой ошибке."""
-    monkeypatch.setenv("KTALK_BASE_URL", "https://test.ktalk.ru")
     monkeypatch.setenv("KTALK_PERSONAL_API_KEY", SECRET)
-    # ADR-025: сама переменная больше не credential — сетевой вызов (и 401 ниже)
-    # достижим только под сессионным токеном; тест по-прежнему проверяет, что
-    # значение СНЯТОЙ переменной (SECRET) не утекает, включая её однократное
-    # предупреждение (FR-43), в присутствии рабочей сессии.
-    monkeypatch.setenv("KTALK_SESSION_TOKEN", "sess-network-reachable-0001")
-    monkeypatch.delenv("KTALK_REGISTRY_DB", raising=False)
+    # ADR-027: значение СНЯТОЙ переменной (SECRET) не утекает, включая единое
+    # уведомление (FR-D), в присутствии рабочей файловой конфигурации
+    # (`file_config`: файл токена + config.toml — env-сетап снят, переменные
+    # не читаются ни на одном шаге).
     httpx_mock.add_response(status_code=401)
 
     from ktalk_cli.cli import main

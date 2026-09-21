@@ -22,6 +22,12 @@ FR-44, issue #11, дефект `ktalk-mcp-qqc` (403 схлопывается в 
 меняются, `client.py`/`cli_sync.py` уже существуют). `_auth_status_session` также
 не разбирает `exc.status_code` на пойманном `KTalkAuthError` — 403 схлопывается в
 тот же вердикт `alive=False`, что и 401 (тесты `test_fr44_5_*`..`test_fr44_7_*`).
+
+Редакция ADR-027: сетап аутентификации переведён с переменных
+`KTALK_SESSION_TOKEN`/`KTALK_BASE_URL` (сняты, не читаются ни на одном шаге) на
+фикстуру `file_config` (файл токена + `config.toml` в изолированном
+`XDG_CONFIG_HOME`) — предмет тестов (вердикты пробного запроса и форма ответа)
+не менялся; форма `--json` аддитивно расширена ключом `legacy_env` (FR-D).
 """
 
 from __future__ import annotations
@@ -33,14 +39,11 @@ from pytest_httpx import HTTPXMock
 
 
 def test_fr44_1_probe_accepted_alive_true_exit_zero_and_no_scope_fields(
-    monkeypatch, httpx_mock: HTTPXMock
+    monkeypatch, httpx_mock: HTTPXMock, file_config
 ):
     """Scenario «Probe accepted» + форма ответа ADR-025: `alive: true`, код `0`, и
     ключи ответа — ровно `{"alive", "note"}`, без `scopes`/`expired_at` (постоянный
     `null` — нечестная форма, ADR-025 «Альтернативы»)."""
-    monkeypatch.setenv("KTALK_BASE_URL", "https://test.ktalk.ru")
-    monkeypatch.setenv("KTALK_SESSION_TOKEN", "sess-accepted-0001")
-    monkeypatch.delenv("KTALK_PERSONAL_API_KEY", raising=False)
     httpx_mock.add_response(json={"recordings": []})
 
     from ktalk_cli.cli import main
@@ -49,32 +52,30 @@ def test_fr44_1_probe_accepted_alive_true_exit_zero_and_no_scope_fields(
     assert rc == 0
 
 
-def test_fr44_1b_probe_accepted_json_shape_has_only_alive_and_note(
-    monkeypatch, httpx_mock: HTTPXMock, capsys
+def test_fr44_1b_probe_accepted_json_shape_has_only_alive_note_and_legacy_env(
+    monkeypatch, httpx_mock: HTTPXMock, capsys, file_config
 ):
-    monkeypatch.setenv("KTALK_BASE_URL", "https://test.ktalk.ru")
-    monkeypatch.setenv("KTALK_SESSION_TOKEN", "sess-accepted-0002")
-    monkeypatch.delenv("KTALK_PERSONAL_API_KEY", raising=False)
     httpx_mock.add_response(json={"recordings": []})
 
     from ktalk_cli.cli import main
 
     main(["auth-status", "--json"])
     data = json.loads(capsys.readouterr().out)
-    assert set(data.keys()) == {"alive", "note"}
+    # ADR-027 п.3 (аддитивная правка формы 4.0.0): ключ legacy_env — список
+    # обнаруженных снятых переменных (здесь пустой); scopes/expired_at по-прежнему
+    # отсутствуют — постоянный null был бы нечестной формой (ADR-025 «Альтернативы»).
+    assert set(data.keys()) == {"alive", "note", "legacy_env"}
+    assert data["legacy_env"] == []
     assert data["alive"] is True
 
 
 def test_fr44_2_probe_rejected_401_signals_both_alive_and_exit_code(
-    monkeypatch, httpx_mock: HTTPXMock, capsys
+    monkeypatch, httpx_mock: HTTPXMock, capsys, file_config
 ):
     """Scenario «Probe rejected as invalid or expired (fixture, no live contour
     required)» — воспроизводится на фикстуре 401. Оба канала — поле `alive` в теле
     `--json` и код возврата процесса — обязаны сигналить отказ независимо друг от
     друга (урок 2026-09-04): один ассерт на каждый канал."""
-    monkeypatch.setenv("KTALK_BASE_URL", "https://test.ktalk.ru")
-    monkeypatch.setenv("KTALK_SESSION_TOKEN", "sess-rejected-0001")
-    monkeypatch.delenv("KTALK_PERSONAL_API_KEY", raising=False)
     httpx_mock.add_response(status_code=401)
 
     from ktalk_cli.cli import main
@@ -89,15 +90,12 @@ def test_fr44_2_probe_rejected_401_signals_both_alive_and_exit_code(
 
 
 def test_fr44_3_probe_rejected_note_does_not_claim_validity(
-    monkeypatch, httpx_mock: HTTPXMock, capsys
+    monkeypatch, httpx_mock: HTTPXMock, capsys, file_config
 ):
     """Scenario «Probe rejected...»: `note` не утверждает валидность значения —
     ни разу не встречается самостоятельное слово «валиден» (без «не» перед ним)."""
     import re
 
-    monkeypatch.setenv("KTALK_BASE_URL", "https://test.ktalk.ru")
-    monkeypatch.setenv("KTALK_SESSION_TOKEN", "sess-rejected-0002")
-    monkeypatch.delenv("KTALK_PERSONAL_API_KEY", raising=False)
     httpx_mock.add_response(status_code=401)
 
     from ktalk_cli.cli import main
@@ -110,15 +108,12 @@ def test_fr44_3_probe_rejected_note_does_not_claim_validity(
 
 
 def test_fr44_4_unparsable_probe_body_yields_honest_result_not_raw_decode_error(
-    monkeypatch, httpx_mock: HTTPXMock, capsys
+    monkeypatch, httpx_mock: HTTPXMock, capsys, file_config
 ):
     """Scenario «Unparsable probe response still yields an honest, non-blocking
     result»: тело пробного запроса (200, не JSON) не должно поднять сырой
     `json.JSONDecodeError` до пользователя — `--json` обязан остаться валидным JSON
     с `alive` не `true`, не текстом «Ошибка: Expecting value...» на stderr."""
-    monkeypatch.setenv("KTALK_BASE_URL", "https://test.ktalk.ru")
-    monkeypatch.setenv("KTALK_SESSION_TOKEN", "sess-unparsable-0001")
-    monkeypatch.delenv("KTALK_PERSONAL_API_KEY", raising=False)
     httpx_mock.add_response(status_code=200, content=b"not json at all")
 
     from ktalk_cli.cli import main
@@ -144,7 +139,7 @@ _NOTE_403_VERBATIM = (
 
 
 def test_fr44_5_probe_rejected_403_alive_true_and_exit_zero(
-    monkeypatch, httpx_mock: HTTPXMock, capsys
+    monkeypatch, httpx_mock: HTTPXMock, capsys, file_config
 ):
     """Scenario «Probe rejected for permissions, not credential (fixture, no live
     contour required)» — 403 на пробном запросе не отказ токена: `alive` остаётся
@@ -156,9 +151,6 @@ def test_fr44_5_probe_rejected_403_alive_true_and_exit_zero(
     `KTalkAuthError` без разбора `exc.status_code`, 403 даёт тот же вердикт, что
     401 — `alive: false`, `rc == 1`.
     """
-    monkeypatch.setenv("KTALK_BASE_URL", "https://test.ktalk.ru")
-    monkeypatch.setenv("KTALK_SESSION_TOKEN", "sess-forbidden-0001")
-    monkeypatch.delenv("KTALK_PERSONAL_API_KEY", raising=False)
     httpx_mock.add_response(status_code=403)
 
     from ktalk_cli.cli import main
@@ -173,15 +165,12 @@ def test_fr44_5_probe_rejected_403_alive_true_and_exit_zero(
 
 
 def test_fr44_6_probe_rejected_403_note_is_verbatim_permission_gap(
-    monkeypatch, httpx_mock: HTTPXMock, capsys
+    monkeypatch, httpx_mock: HTTPXMock, capsys, file_config
 ):
     """Scenario «Probe rejected for permissions, not credential»: `note` называет
     нехватку прав дословно (BA-030) и явно не предлагает обновить токен —
     проверка дословного текста, не только присутствия подстроки (ADR-025-spec
     edge case «403 на пробном запросе внутри `ktalk doctor`»/«разводка 401/403»)."""
-    monkeypatch.setenv("KTALK_BASE_URL", "https://test.ktalk.ru")
-    monkeypatch.setenv("KTALK_SESSION_TOKEN", "sess-forbidden-0002")
-    monkeypatch.delenv("KTALK_PERSONAL_API_KEY", raising=False)
     httpx_mock.add_response(status_code=403)
 
     from ktalk_cli.cli import main
@@ -193,7 +182,7 @@ def test_fr44_6_probe_rejected_403_note_is_verbatim_permission_gap(
 
 
 def test_fr44_7_probe_rejected_403_note_differs_from_401_note(
-    monkeypatch, httpx_mock: HTTPXMock, capsys
+    monkeypatch, httpx_mock: HTTPXMock, capsys, file_config
 ):
     """Malformed/masked-failure guard: 403 и 401 — разные причины отказа пробного
     запроса, `note` обязан их различать текстом, а не схлопывать в один и тот же
@@ -201,9 +190,6 @@ def test_fr44_7_probe_rejected_403_note_differs_from_401_note(
     «Токен сессии не прошёл проверку...»). Малое, но наблюдаемое поведение: без
     этого различения потребитель, читающий только `note`, не может отличить
     «токен мёртв» от «токену не хватает прав»."""
-    monkeypatch.setenv("KTALK_BASE_URL", "https://test.ktalk.ru")
-    monkeypatch.setenv("KTALK_SESSION_TOKEN", "sess-forbidden-0003")
-    monkeypatch.delenv("KTALK_PERSONAL_API_KEY", raising=False)
     httpx_mock.add_response(status_code=403)
 
     from ktalk_cli.cli import main
@@ -211,7 +197,6 @@ def test_fr44_7_probe_rejected_403_note_differs_from_401_note(
     main(["auth-status", "--json"])
     data_403 = json.loads(capsys.readouterr().out)
 
-    monkeypatch.setenv("KTALK_SESSION_TOKEN", "sess-forbidden-0003b")
     httpx_mock.add_response(status_code=401)
 
     main(["auth-status", "--json"])

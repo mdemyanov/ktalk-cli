@@ -65,13 +65,10 @@ async def test_ac_10_1_zero_matches_search_contacts_returns_empty_list(
 
 @pytest.mark.httpx_mock(assert_all_responses_were_requested=False)
 def test_ac_10_1_zero_matches_cli_message_names_the_query_and_nonzero_exit(
-    httpx_mock: HTTPXMock, monkeypatch, capsys
+    httpx_mock: HTTPXMock, monkeypatch, capsys, file_config
 ):
     """CLI `search-contacts --query "..."`: 0 совпадений -> текст называет сам
     запрос дословно и код возврата ненулевой."""
-    monkeypatch.setenv("KTALK_BASE_URL", "https://test.ktalk.ru")
-    monkeypatch.setenv("KTALK_SESSION_TOKEN", "test-session-token")
-    monkeypatch.delenv("KTALK_PERSONAL_API_KEY", raising=False)
     httpx_mock.add_response(json={"contacts": []})
 
     from ktalk_cli.cli import main
