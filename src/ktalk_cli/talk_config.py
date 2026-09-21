@@ -23,6 +23,7 @@ import urllib.parse
 from pathlib import Path
 
 from ktalk_cli.config import KTalkConfigError
+from ktalk_cli.fs_guard import refuse_symlinked_parent
 
 _SCHEMA_VERSION = 1
 
@@ -97,6 +98,7 @@ def write_base_url(value: str) -> Path:
         )
 
     path = config_path()
+    refuse_symlinked_parent(path)
     path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     path.parent.chmod(0o700)
 
