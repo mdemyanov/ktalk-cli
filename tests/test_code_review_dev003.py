@@ -122,3 +122,35 @@ def test_finding2_future_last_synced_does_not_silently_report_success(
     assert "last_synced" in err, "отказ обязан назвать поле, а не молчать"
 
 
+# --- Находка 3: doctor не падает целиком ------------------------------------------
+
+
+def test_finding3_doctor_survives_corrupted_config(monkeypatch, tmp_path, capsys):
+    from ktalk_cli.cli import main
+
+    root = tmp_path / "cfg"
+    root.mkdir()
+    (root / "config.toml").write_text("this is not [ valid toml", encoding="utf-8")
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(root.parent))
+    (root.parent / "ktalk-mcp").mkdir(exist_ok=True)
+    (root.parent / "ktalk-mcp" / "config.toml").write_text(
+        "this is not [ valid toml", encoding="utf-8"
+    )
+    for name in (
+        "KTALK_SESSION_TOKEN",
+        "KTALK_PERSONAL_API_KEY",
+        "KTALK_REGISTRY_DB",
+        "KTALK_BASE_URL",
+        "KTALK_TOKEN_FILE",
+    ):
+        monkeypatch.delenv(name, raising=False)
+
+    rc = main(["doctor", "--json"])
+    out = capsys.readouterr().out
+    assert out.strip(), "doctor обязан вывести JSON даже при сломанной конфигурации"
+    import json
+
+    data = json.loads(out)
+    assert isinstance(data, (dict, list))
+
+
