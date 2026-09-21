@@ -57,11 +57,32 @@ _PREVIEW_ARGV_FULL = [
 ]
 
 
+def _write_file_config(base_url: str = "https://test.ktalk.ru") -> None:
+    """Сетап аутентификации на файловом контуре ADR-027: файл токена +
+    `config.toml` в изолированном `XDG_CONFIG_HOME` (conftest). Переменные
+    `KTALK_*` сняты и не читаются ни на одном шаге — env-сетап, бывший здесь,
+    заменён этой записью."""
+    import os
+    from pathlib import Path
+
+    from ktalk_cli.token_file import write_token
+
+    write_token("FILEtoken00000000001a")
+    root = Path(os.environ["XDG_CONFIG_HOME"]) / "ktalk-mcp"
+    root.mkdir(parents=True, exist_ok=True)
+    (root / "config.toml").write_text(
+        f'schema_version = 1\n\n[talk]\nbase_url = "{base_url}"\n',
+        encoding="utf-8",
+    )
+
+
 def _run(argv, monkeypatch=None, base_url="https://test.ktalk.ru", session_token="sess-1"):
     if monkeypatch is not None:
-        monkeypatch.setenv("KTALK_BASE_URL", base_url)
-        monkeypatch.setenv("KTALK_SESSION_TOKEN", session_token)
-        monkeypatch.delenv("KTALK_PERSONAL_API_KEY", raising=False)
+        # ADR-027: env-сетап снят — рабочая конфигурация пишется файлами.
+        for name in ("KTALK_SESSION_TOKEN", "KTALK_PERSONAL_API_KEY", "KTALK_REGISTRY_DB",
+                     "KTALK_BASE_URL", "KTALK_TOKEN_FILE"):
+            monkeypatch.delenv(name, raising=False)
+        _write_file_config(base_url)
     from ktalk_cli.cli import main
 
     return main(["--db", BAD_DB, *argv])

@@ -110,7 +110,7 @@ def _iter_text_files(root: Path):
             continue
 
 
-def test_ac_module_rename_literal_budget_is_exactly_eight_legitimate_survivors():
+def test_ac_module_rename_literal_budget_is_exactly_twelve_legitimate_survivors():
     """ADR-022-ktalk-cli-rename-spec.md §8: exactly 12 `ktalk-mcp` (hyphen) literals exist in
     `src/` today, in 6 files. 4 are code that must start reading identity dynamically
     (`__init__.py`, `cli.py` x2, `CLAUDE.md` header) — closed by the previous test plus a
@@ -135,6 +135,18 @@ def test_ac_module_rename_literal_budget_is_exactly_eight_legitimate_survivors()
         "token_file.py": 5,
         "endpoints.py": 1,
         "CLAUDE.md": 1,
+        # ADR-027 (эпик ktalk-mcp-599) завёл `talk_config.py` — машинный `config.toml`
+        # оператора, который ложится РЯДОМ с файлом токена, в тот же никогда не
+        # переименовывавшийся каталог. Все три литерала — тот же защищённый класс
+        # «ссылка на путь конфигурации» (ADR-022 п.5), что и пять в `token_file.py`:
+        # docstring модуля, docstring функции пути и сама сборка пути. Бюджет остаётся
+        # двусторонним: и лишнее вхождение, и потеря любого из трёх красят тест.
+        "talk_config.py": 3,
+        # SEC-001 (находка symlink-родителя) завёл `fs_guard.py` — общий отказ на подмену
+        # родительского каталога для обоих файлов этого каталога. Единственный литерал —
+        # докстрока модели угроз, называющая защищаемый путь `~/.config/ktalk-mcp`: тот же
+        # класс «ссылка на путь конфигурации» (ADR-022 п.5).
+        "fs_guard.py": 1,
     }
     assert dict(per_file) == expected, (
         "'ktalk-mcp' literal budget in src/ has drifted from the post-rename target "

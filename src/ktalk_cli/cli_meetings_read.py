@@ -11,7 +11,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import sys
-from datetime import date
+from datetime import datetime
 
 from ktalk_cli.calendar_reader import get_calendar_window
 from ktalk_cli.client import KTalkClient
@@ -89,9 +89,16 @@ def cmd_get_chat_messages(_reg, args: argparse.Namespace) -> int:
 
 
 async def _list_calendar(args: argparse.Namespace) -> dict:
+    # FR-I (ADR-027 п.5): границы принимают ISO 8601 date-time целиком (время,
+    # суффикс Z, смещение UTC — stdlib Python 3.11+), не только голую дату;
+    # для сегментации целыми днями значение сводится к своей календарной дате.
+    # Непарсибельное значение отклоняется здесь, до сети, с именем значения в
+    # тексте ValueError.
+    start = datetime.fromisoformat(args.start).date()
+    end = datetime.fromisoformat(args.end).date()
     async with KTalkClient.from_settings(Settings()) as client:
         result = await get_calendar_window(
-            client, date.fromisoformat(args.start), date.fromisoformat(args.end),
+            client, start, end,
             room_name=args.room_name,
         )
     return {

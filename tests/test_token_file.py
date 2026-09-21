@@ -38,11 +38,15 @@ def test_token_path_defaults_to_xdg_config_ktalk_cli(monkeypatch, tmp_path):
     assert token_path() == tmp_path / "ktalk-mcp" / "token"
 
 
-def test_token_path_env_override_wins(monkeypatch, tmp_path):
+def test_token_path_env_override_ignored(monkeypatch, tmp_path):
+    """Переписан на отрицание (ADR-027, FR-C): ветка `KTALK_TOKEN_FILE` снята —
+    заданная переменная больше не переопределяет расположение файла токена,
+    остаётся только XDG-конвенция."""
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
     monkeypatch.setenv("KTALK_TOKEN_FILE", str(tmp_path / "elsewhere" / "tok"))
     from ktalk_cli.token_file import token_path
 
-    assert token_path() == tmp_path / "elsewhere" / "tok"
+    assert token_path() == tmp_path / "ktalk-mcp" / "token"
 
 
 def test_write_token_creates_private_file_and_directory(monkeypatch, tmp_path):
@@ -117,7 +121,11 @@ def test_settings_reads_token_file_when_env_empty(monkeypatch, tmp_path):
     assert settings.auth_credential == "FIXTUREnotArealToken01"
 
 
-def test_env_session_token_wins_over_file(monkeypatch, tmp_path):
+def test_env_session_token_does_not_win_over_file(monkeypatch, tmp_path):
+    """Переписан на отрицание (ADR-027): `KTALK_SESSION_TOKEN` больше не
+    читается — заданная переменная НЕ перебивает файл; credential резолвится
+    из файла токена как единственного источника (обнаружение переменной —
+    предмет `tests/test_legacy_config_detection.py`, не этого файла)."""
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
     monkeypatch.delenv("KTALK_TOKEN_FILE", raising=False)
     monkeypatch.setenv("KTALK_SESSION_TOKEN", "from-env")
@@ -127,7 +135,7 @@ def test_env_session_token_wins_over_file(monkeypatch, tmp_path):
 
     write_token("fileFILE0123456789")
 
-    assert Settings().auth_credential == "from-env"
+    assert Settings().auth_credential == "fileFILE0123456789"
 
 
 def test_token_from_file_is_masked_in_error_text(monkeypatch, tmp_path):

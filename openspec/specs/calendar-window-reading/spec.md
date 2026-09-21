@@ -4,8 +4,11 @@
 
 Governs reading scheduled meetings over a date window: transparent segmentation past the server's
 7-day limit, the inclusive meaning of the window's right edge, honest signaling of a possibly
-incomplete segment, and which query parameters the tool exposes to a caller. Source:
-`content/30-requirements/rooms-calendar-scheduling.md` FR-18, FR-39.
+incomplete segment, which query parameters the tool exposes to a caller, and which textual forms
+of the window boundary the tool accepts. Source: `content/30-requirements/rooms-calendar-scheduling.md`
+FR-18, FR-39; the ISO 8601 date-time acceptance requirement —
+`content/30-requirements/unified-config-and-honest-sync.md` FR-I (issue
+tools-ai/ktalk-plugin#13, owner decision 6b, 2026-09-18).
 
 ## Requirements
 
@@ -100,3 +103,39 @@ not been confirmed to be scoped to the caller specifically.
 - **WHEN** the tool's description or a message about the calendar read is inspected
 - **THEN** it SHALL describe the result as "scheduled meetings visible to the active
   authorization", not as "your calendar" or an equivalent personal-ownership claim
+
+### Requirement: Window boundaries accept ISO 8601 date-time, not only a bare date
+
+`--start`/`--end` (CLI) and the equivalent MCP tool parameters SHALL accept ISO 8601 values
+carrying a time component, a `Z` suffix, or a UTC offset, in addition to a bare date — the
+documented parameter help already promises "ISO 8601", not "a bare date", and the parser SHALL
+honor that promise rather than rejecting every form except `YYYY-MM-DD`. A value carrying a time
+component SHALL be reduced to its calendar date for the purpose of window segmentation, which
+operates on whole days.
+
+#### Scenario: A bare date still works
+
+- **WHEN** `--start`/`--end` is given as `YYYY-MM-DD`
+- **THEN** it SHALL be accepted exactly as before this requirement
+
+#### Scenario: A date-time with an explicit time component is accepted
+
+- **WHEN** `--start`/`--end` is given as `YYYY-MM-DDTHH:MM:SS`
+- **THEN** it SHALL be accepted, and treated as that value's calendar date for window segmentation
+
+#### Scenario: A `Z`-suffixed date-time is accepted
+
+- **WHEN** `--start`/`--end` is given as `YYYY-MM-DDTHH:MM:SSZ`
+- **THEN** it SHALL be accepted, not rejected as an unparsable value
+
+#### Scenario: A date-time with a UTC offset is accepted
+
+- **WHEN** `--start`/`--end` is given as `YYYY-MM-DDTHH:MM:SS+03:00` (or any valid offset)
+- **THEN** it SHALL be accepted, not rejected as an unparsable value
+
+#### Scenario: An unparsable value is still rejected locally, with a readable message
+
+- **WHEN** `--start`/`--end` is given a value that is not valid ISO 8601 in any of the accepted
+  forms
+- **THEN** the tool SHALL reject the call itself with a message naming the invalid value, not a
+  raw stack trace or the server's own error text

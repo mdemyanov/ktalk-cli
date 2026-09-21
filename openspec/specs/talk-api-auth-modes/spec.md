@@ -11,79 +11,56 @@ branches), and FR-11 (api-key-mode diagnosis) — the personal-API-key credentia
 `X-Auth-Token` transport are removed, not merely deprioritized. FR-19 of
 `content/30-requirements/rooms-calendar-scheduling.md` is merged here (SA decision,
 ADR-021-spec §1) — `auth-status` diagnoses the same credential this capability resolves, not a
-second contract.
+second contract. Revised by `content/30-requirements/unified-config-and-honest-sync.md` FR-A,
+FR-C (issue tools-ai/ktalk-plugin#13, owner decision 1, 2026-09-18): the session-token environment
+variable is removed as a credential source, leaving the token file — written only by
+`ktalk token set` — as the sole source; the one-time removal warning for
+`KTALK_PERSONAL_API_KEY` is superseded by the general superseded-variable detection of
+`cli-configuration-mechanism`, which also covers `KTALK_SESSION_TOKEN` and the other variables
+this round removes.
 
 ## Requirements
 
-### Requirement: Session token is the only credential source
+### Requirement: The token file, written only by `ktalk token set`, is the sole credential source
 
-The client SHALL resolve exactly one active credential from, in this order: a session token from
-the environment (`KTALK_SESSION_TOKEN`), a session token previously written to the local token
-file (`~/.config/ktalk-mcp/token` by default, `token_file.py`). A personal API key
-(`KTALK_PERSONAL_API_KEY`) SHALL NOT be read as a credential source under any condition. If
-neither the environment variable nor the file yields a value, the client SHALL raise a
-configuration error naming `KTALK_SESSION_TOKEN` and the token-file command, before any network
-call — the error message SHALL NOT mention `KTALK_PERSONAL_API_KEY`. Every request SHALL carry the
-`sessionToken` query parameter; no request SHALL carry an `X-Auth-Token` header.
+The client SHALL resolve exactly one active credential from the local token file
+(`${XDG_CONFIG_HOME:-~/.config}/ktalk-mcp/token`), written only by `ktalk token set`. Neither
+`KTALK_SESSION_TOKEN` nor `KTALK_PERSONAL_API_KEY` SHALL be read as a credential source under any
+condition, and the token file's location SHALL NOT be overridable by an environment variable — only
+`XDG_CONFIG_HOME`, a platform convention, changes it. If the file yields no value, the client SHALL
+raise a configuration error naming the exact command `ktalk token set`, before any network call —
+the error message SHALL NOT mention `KTALK_SESSION_TOKEN` or `KTALK_PERSONAL_API_KEY` as something
+to set. Every request SHALL carry the `sessionToken` query parameter; no request SHALL carry an
+`X-Auth-Token` header.
 
-#### Scenario: Only the session token resolves, regardless of the legacy variable
+#### Scenario: The token file is the only source, regardless of any environment variable
 
-- **WHEN** `KTALK_PERSONAL_API_KEY` is set to any value and `KTALK_SESSION_TOKEN` is also set
-- **THEN** the client SHALL use the session token's value exclusively — no request SHALL carry
-  `X-Auth-Token`, and `KTALK_PERSONAL_API_KEY`'s value SHALL NOT be used as a credential in any
+- **WHEN** `KTALK_SESSION_TOKEN` and/or `KTALK_PERSONAL_API_KEY` are set to any value, with a
+  different value written to the token file by `ktalk token set`
+- **THEN** the client SHALL use the token file's value exclusively — no request SHALL carry
+  `X-Auth-Token`, and neither environment variable's value SHALL be used as a credential in any
   request
 
-#### Scenario: Session env var takes priority over the token file
+#### Scenario: No token file anywhere is a configuration error, not a network error
 
-- **WHEN** `KTALK_SESSION_TOKEN` is set and a token file exists on disk with a different value
-- **THEN** the client SHALL use the environment variable's value, not the file's
+- **WHEN** the token file does not exist, is unreadable, or was never written by `ktalk token set`
+- **THEN** the client SHALL fail before any network call, with a message naming `ktalk token set`
+  as the way to resolve it
 
-#### Scenario: Token file is the fallback of last resort
+### Requirement: Superseded credential variables are diagnosed by `cli-configuration-mechanism`, not by this capability
 
-- **WHEN** `KTALK_SESSION_TOKEN` is not set and a token file exists
-- **THEN** the client SHALL use the file's value as the session token, without requiring the
-  caller to re-export an environment variable each session
+Detecting that `KTALK_SESSION_TOKEN` or `KTALK_PERSONAL_API_KEY` is set in the environment, and
+surfacing that fact without reading it as a credential, is owned by
+`cli-configuration-mechanism`'s "Presence of a superseded `KTALK_*` variable…" requirement — this
+capability's own credential-resolution logic SHALL simply not read either variable, per the
+requirement above, and SHALL NOT itself print a per-invocation warning about them.
 
-#### Scenario: No session credential anywhere is a configuration error, not a network error
+#### Scenario: This capability performs no variable-presence diagnosis of its own
 
-- **WHEN** neither `KTALK_SESSION_TOKEN` nor the token file yields a value, regardless of whether
-  `KTALK_PERSONAL_API_KEY` is set
-- **THEN** the client SHALL fail before any network call, with a message naming
-  `KTALK_SESSION_TOKEN` and the token-file command as the two ways to resolve it, and SHALL NOT
-  mention `KTALK_PERSONAL_API_KEY`
-
-### Requirement: Presence of the removed personal-key variable is never silent
-
-If `KTALK_PERSONAL_API_KEY` is present in the environment, the client SHALL print exactly one
-warning to stderr per command invocation stating that the personal-key mode has been removed and
-the variable is not used, then proceed on the session credential if one resolves. The warning
-SHALL NOT block the command and SHALL NOT be repeated per outgoing HTTP request within the same
-invocation (a multi-request command such as `sync` still prints exactly one line). The variable's
-value SHALL NOT appear in the warning text, in full or as a partial match (tail or otherwise).
-
-#### Scenario: The warning fires once per invocation, not once per request
-
-- **WHEN** `KTALK_PERSONAL_API_KEY` is set and the invoked command issues more than one HTTP
-  request (for example `sync` with pagination)
-- **THEN** exactly one warning line SHALL appear on stderr for the whole invocation, and the
-  command SHALL complete normally on the session credential
-
-#### Scenario: No session credential and the legacy variable set still yields the configuration error, plus the warning
-
-- **WHEN** `KTALK_PERSONAL_API_KEY` is set and no session credential resolves
-- **THEN** the client SHALL still print the one-time warning, and SHALL still fail with the
-  configuration error of the previous requirement — the warning does not substitute for having a
-  working credential
-
-#### Scenario: Absence of the variable produces no warning
-
-- **WHEN** `KTALK_PERSONAL_API_KEY` is not set
-- **THEN** no warning about it SHALL be printed
-
-#### Scenario: The warning never carries the variable's value
-
-- **WHEN** `KTALK_PERSONAL_API_KEY` is set to a value containing a secret
-- **THEN** the printed warning SHALL NOT contain that value, in full or as a partial (tail) match
+- **WHEN** `KTALK_SESSION_TOKEN` or `KTALK_PERSONAL_API_KEY` is set in the environment
+- **THEN** credential resolution in this capability SHALL neither read nor warn about it directly
+  — that diagnosis is `cli-configuration-mechanism`'s responsibility, exercised through
+  `auth-status`/`doctor`/error texts as specified there
 
 ### Requirement: 401 and 403 are distinct diagnoses
 
@@ -96,8 +73,8 @@ bodies) SHALL still produce a readable message, never a raw traceback.
 #### Scenario: 401 names the session token as the value to refresh
 
 - **WHEN** the API returns `401`
-- **THEN** the message SHALL instruct the caller to refresh the session token (environment
-  variable or token file), not any other variable
+- **THEN** the message SHALL instruct the caller to refresh the session token via `ktalk token
+  set`, not name any environment variable
 
 #### Scenario: 403 never suggests refreshing a valid token
 
@@ -199,13 +176,14 @@ probe outcome itself, not only to a mid-operation failure of some other command.
 - **THEN** the diagnosis SHALL report a readable result that does not claim validity, not a raw
   parse error or stack trace
 
-### Requirement: The session token and the removed personal-key variable never appear in output
+### Requirement: The session token never appears in output
 
-`KTALK_SESSION_TOKEN`'s value SHALL NOT appear, in full, in an exception message, a log line, or
-CLI stdout/stderr (including `--json` output), across a representative set of failure paths — a
-client-raised auth error, a generic network exception, and both text and JSON CLI error output.
-`KTALK_PERSONAL_API_KEY`'s value SHALL NOT appear in the one-time removal warning either, under
-the same masking barrier.
+The session token's value (read only from the token file, see above) SHALL NOT appear, in full, in
+an exception message, a log line, or CLI stdout/stderr (including `--json` output), across a
+representative set of failure paths — a client-raised auth error, a generic network exception, and
+both text and JSON CLI error output. Masking the value of a superseded environment variable
+(`KTALK_SESSION_TOKEN`, `KTALK_PERSONAL_API_KEY`) inside the detection diagnostics that name it is
+owned by `cli-configuration-mechanism`, not by this requirement.
 
 #### Scenario: Secret absent from client-raised and generic exceptions
 
@@ -220,8 +198,3 @@ the same masking barrier.
   `--json`
 - **THEN** the printed error SHALL NOT contain the credential value
 
-#### Scenario: The removal warning never leaks the legacy variable's value
-
-- **WHEN** `KTALK_PERSONAL_API_KEY` is set to a value containing a secret and the one-time removal
-  warning is printed
-- **THEN** the warning text SHALL NOT contain that value, in full or as a partial match

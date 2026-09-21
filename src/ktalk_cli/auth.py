@@ -69,8 +69,14 @@ def classify_response(response: object) -> None:
     `contour_diagnostics._status_hint`."""
     status = response.status_code  # type: ignore[attr-defined]
     if status == 401:
+        from ktalk_cli.config import _with_legacy_notice
+
         raise _auth_error(
-            "Токен сессии истёк или невалиден. Обновите его: `ktalk token set -` (или переменную KTALK_SESSION_TOKEN, если она задана) — см. README.", 401
+            _with_legacy_notice(
+                "Токен сессии истёк или невалиден. Обновите его: "
+                "`ktalk token set -` (см. README)."
+            ),
+            401,
         )
     if status == 403:
         # У сессионного токена нет понятия scope, но 403 — это не 401. ADR-003
@@ -101,9 +107,15 @@ class AuthContext:
     def resolve(*, session_token: str | None) -> AuthContext:
         if session_token:
             return AuthContext(session_token)
+        # ADR-027: тот же текст отказа, что `Settings.auth_credential` (FR-E —
+        # только инструкция, переменная окружения больше не предлагается).
+        from ktalk_cli.config import _with_legacy_notice
+
         raise KTalkConfigError(
-            "Не задана KTALK_SESSION_TOKEN, и файла токена нет. Задайте "
-            "переменную или выполните `ktalk token set -` (см. README)."
+            _with_legacy_notice(
+                "Сессионный токен не задан: файла токена нет. Выполните "
+                "`ktalk token set -` (см. README)."
+            )
         )
 
 

@@ -1,5 +1,4 @@
 import os
-import sys
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -9,25 +8,35 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 if TYPE_CHECKING:
     from ktalk_cli.host_config import HostConfig
 
-# ADR-025: имя переменной снятого режима — используется только барьером
-# маскирования (redact_secrets) и предупреждением (warn_if_legacy_key_present),
-# как credential нигде не читается.
-_LEGACY_PERSONAL_API_KEY_VAR = "KTALK_PERSONAL_API_KEY"
+# ADR-027 (обобщение ADR-025 с одной переменной на пять): снятые переменные
+# конфигурации — не читаются как источник значения ни на одном шаге; их
+# присутствие обнаруживается `detect_legacy_config` и называется по имени
+# (никогда по значению) в `legacy_config_notice`, а значения маскируются
+# барьером `redact_secrets`.
+_LEGACY_VARS = (
+    "KTALK_SESSION_TOKEN",
+    "KTALK_PERSONAL_API_KEY",
+    "KTALK_REGISTRY_DB",
+    "KTALK_BASE_URL",
+    "KTALK_TOKEN_FILE",
+)
 
 
 class KTalkConfigError(Exception):
-    """Ни KTALK_SESSION_TOKEN, ни файл токена не заданы."""
+    """Требуемое значение конфигурации не задано ни одним читаемым источником
+    (файл токена / `config.toml` после ADR-027)."""
 
 
 def resolve_db_path(
     cli_db: str | None = None, host_config: "HostConfig | None" = None
 ) -> Path:
-    """Resolve the registry DB path (ADR-013 §3, расширено волной 3):
+    """Resolve the registry DB path (ADR-013 §3 в редакции ADR-027):
 
-    `--db` > `KTALK_REGISTRY_DB` > `host_config.registry.db_path` (SA-003,
-    discovery выполняется вызывающей стороной — `resolve_db_path` только
-    использует уже готовый `HostConfig`) > машинный дефолт централизованного
-    хранилища (`store.resolve_store_root`, FR-22).
+    `--db` > `host_config.registry.db_path` (SA-003, discovery выполняется
+    вызывающей стороной — `resolve_db_path` только использует уже готовый
+    `HostConfig`) > машинный дефолт централизованного хранилища
+    (`store.resolve_store_root`, FR-22). Среднего члена `KTALK_REGISTRY_DB`
+    в приоритете больше нет — переменная снята ADR-027 целиком.
 
     Старый относительный дефолт `95_TRANSCRIPTS/.registry.db` (ADR-002) заменён
     машинным дефолтом вне cwd (ADR-013) — единственный оставшийся источник
@@ -37,7 +46,7 @@ def resolve_db_path(
     Code review (epic-capability-pairing, Р4): `warn_if_sync_dir` (NFR-14 AC-2)
     обязана применяться к итоговому пути независимо от источника (ADR-013-spec
     §«Поток данных» п.4) — до этой правки вызывалась только в ветке машинного
-    дефолта; `--db`/`KTALK_REGISTRY_DB`/конфиг хозяина возвращали путь раньше.
+    дефолта; `--db`/конфиг хозяина возвращали путь раньше.
 
     FR-23 AC-4/AC-5: относительный `registry.db_path` резолвится
     против `host_config.path.parent` (каталог, где найден `.ktalk.toml`), не
@@ -47,18 +56,13 @@ def resolve_db_path(
     резолюцию не участвует. `host_config.path is None` при относительном
     `db_path` — нарушение инварианта вызывающей стороны (в проде
     `discover_host_config`, SA-003, всегда заполняет `path`) — явное
-    исключение, не тихий откат на cwd. `--db`/`KTALK_REGISTRY_DB` вне области
-    (BA-031) — резолюция от cwd для них остаётся конвенцией CLI/окружения.
+    исключение, не тихий откат на cwd. `--db` вне области (BA-031) — резолюция
+    от cwd для него остаётся конвенцией CLI.
     """
     from ktalk_cli.store import resolve_store_root, warn_if_sync_dir
 
     if cli_db:
         path = Path(cli_db)
-        warn_if_sync_dir(path)
-        return path
-    env = os.environ.get("KTALK_REGISTRY_DB")
-    if env:
-        path = Path(env)
         warn_if_sync_dir(path)
         return path
     if host_config is not None:
@@ -83,17 +87,20 @@ def resolve_db_path(
 
 
 class Settings(BaseSettings):
-    """KTalk MCP server configuration.
+    """KTalk MCP server configuration (ADR-027: единый механизм конфигурации).
 
-    Environment variables:
-        KTALK_BASE_URL: KTalk instance URL (default: https://your-domain.ktalk.ru)
-        KTALK_SESSION_TOKEN: Session token from browser cookies
+    Ни окружение (`KTALK_*`), ни `.env` в рабочем каталоге не читаются ни для
+    одного поля — `settings_customise_sources` возвращает только
+    `(init_settings,)`, а `env_file` из `model_config` снят тем же решением.
+    Источники значений — файлы, записанные собственными командами пакета:
+    session-токен — файл токена (`ktalk token set`), адрес стенда —
+    `config.toml` (`ktalk config set base-url`), оба подставляются
+    `model_validator`'ами ниже.
 
-    ADR-025: `KTALK_PERSONAL_API_KEY` снята с модели целиком — не читается ни на
-    одном шаге разрешения credential (FR-42). Единственный источник — сессионный
-    токен: переменная, затем файл (`_fall_back_to_token_file`). `.auth_credential`
-    — единственная точка, где отсутствие обоих источников становится
-    `KTalkConfigError`.
+    `.auth_credential` и `.base_url` — единственные точки, где отсутствие
+    значения становится `KTalkConfigError` с точной командой восстановления
+    (FR-E); текст отказа дополняется `legacy_config_notice`, если обнаружены
+    заданные, но больше не читаемые переменные (FR-D).
 
     NFR-5 / security review (SEC-001): `ktalk_session_token` объявлен
     `Field(repr=False)` — pydantic по умолчанию печатает значения ВСЕХ полей
@@ -102,24 +109,34 @@ class Settings(BaseSettings):
     отладочный `print`/`logger.debug(settings)` или в текст будущего `ValidationError`.
     """
 
-    ktalk_base_url: str = "https://your-domain.ktalk.ru"
+    ktalk_base_url: str | None = None
     ktalk_session_token: str | None = Field(default=None, repr=False)
 
-    model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8")
+    model_config = SettingsConfigDict()
+
+    @classmethod
+    def settings_customise_sources(
+        cls,
+        settings_cls,
+        init_settings,
+        env_settings,
+        dotenv_settings,
+        file_secret_settings,
+    ):
+        # ADR-027 п.2: ни окружение, ни .env не читаются ни для одного поля —
+        # единственный источник инициализации модели — явные kwargs (в проде их
+        # нет, все поля заполняются model_validator'ами ниже из файлов).
+        return (init_settings,)
 
     @model_validator(mode="after")
     def _fall_back_to_token_file(self) -> "Settings":
-        """Третий источник сессии — файл `~/.config/ktalk-mcp/token` (token_file.py).
+        """Источник сессии — файл `~/.config/ktalk-mcp/token` (token_file.py).
 
-        Подставляется здесь, а не в `.auth_credential`, чтобы у файла и у переменной
-        окружения была ровно одна точка входа в модель: всё остальное
-        (`auth_credential`, барьер маскирования `redact_secrets`) продолжает читать
-        одно поле и о существовании файла не знает.
-
-        Порядок источников: `KTALK_SESSION_TOKEN` > файл. Файл читается только
-        когда переменная пуста — заданное окружение сильнее лежащего на диске,
-        иначе протухший файл молча перебивал бы токен, который оператор передал
-        явно.
+        Подставляется здесь, а не в `.auth_credential`, чтобы у файла была
+        ровно одна точка входа в модель: всё остальное (`auth_credential`,
+        барьер маскирования `redact_secrets`) продолжает читать одно поле и о
+        существовании файла не знает. Явный kwargs (в проде не используется)
+        сильнее файла.
         """
         if self.ktalk_session_token:
             return self
@@ -130,14 +147,98 @@ class Settings(BaseSettings):
             object.__setattr__(self, "ktalk_session_token", token)
         return self
 
+    @model_validator(mode="after")
+    def _fall_back_to_config_file(self) -> "Settings":
+        """Источник адреса стенда — `config.toml` рядом с файлом токена
+        (talk_config.py, ADR-027 п.1). Тот же приём, что и у токена выше."""
+        if self.ktalk_base_url:
+            return self
+        from ktalk_cli.talk_config import read_base_url
+
+        value = read_base_url()
+        if value:
+            object.__setattr__(self, "ktalk_base_url", value)
+        return self
+
     @property
     def auth_credential(self) -> str:
         if self.ktalk_session_token:
             return self.ktalk_session_token
         raise KTalkConfigError(
-            "Не задана KTALK_SESSION_TOKEN, и файла токена нет. Задайте "
-            "переменную или выполните `ktalk token set -` (см. README)."
+            _with_legacy_notice(
+                "Сессионный токен не задан: файла токена нет. Выполните "
+                "`ktalk token set -` (см. README)."
+            )
         )
+
+    @property
+    def base_url(self) -> str:
+        if self.ktalk_base_url:
+            return self.ktalk_base_url
+        raise KTalkConfigError(
+            _with_legacy_notice(
+                "Адрес стенда не задан. Выполните `ktalk config set base-url "
+                "<url>` (см. README)."
+            )
+        )
+
+
+def detect_legacy_config() -> list[dict]:
+    """Обнаружение снятых переменных (FR-D, ADR-027 п.3).
+
+    Возвращает `[{"name": ..., "source": "окружение"|".env в рабочем каталоге"}]`
+    — значения переменных в возврат не попадают ни в каком виде: `.env`
+    читается построчно только по имени ключа, до `=`. Переменная, заданная и в
+    окружении, и в `.env`, даёт одну запись (источник «окружение»). Строка
+    `.env` без `=` не роняет детектор и не даёт ложного совпадения.
+    """
+    found = [{"name": n, "source": "окружение"} for n in _LEGACY_VARS if n in os.environ]
+    seen = {f["name"] for f in found}
+    dotenv = Path(".env")
+    if dotenv.is_file():
+        try:
+            for line in dotenv.read_text(encoding="utf-8", errors="ignore").splitlines():
+                stripped = line.strip()
+                # Находка code-review: форма `export KEY=value` — типовая для
+                # `.env`, подключаемого через `source .env` в конфигурации
+                # оболочки (FR-D молчал об этом файле, а он как раз и поставлял
+                # токен) — префикс `export ` перед именем не распознавался.
+                if stripped.startswith("export "):
+                    stripped = stripped[len("export "):].lstrip()
+                key = stripped.split("=", 1)[0].strip()
+                if key in _LEGACY_VARS and key not in seen:
+                    found.append({"name": key, "source": ".env в рабочем каталоге"})
+                    seen.add(key)
+        except OSError:
+            pass
+    return found
+
+
+def legacy_config_notice(found: list[dict] | None = None) -> str | None:
+    """Текст уведомления о заданных, но больше не читаемых переменных — или
+    `None`, когда обнаружить нечего (не пустая строка и не «всё чисто»).
+
+    Формулировка зафиксирована ADR-027-spec дословно («заданы, но больше не
+    читаются») — на неё опираются приёмочные тесты, это контракт, не свободный
+    текст.
+    """
+    found = detect_legacy_config() if found is None else found
+    if not found:
+        return None
+    names = ", ".join(f"{f['name']} ({f['source']})" for f in found)
+    return (
+        f"Обнаружены снятые переменные конфигурации: {names} — заданы, но больше не читаются "
+        "(частая причина — блок `env` в ~/.claude/settings.json). Уберите их; работа "
+        "продолжается на файле токена/config.toml."
+    )
+
+
+def _with_legacy_notice(message: str) -> str:
+    """Дополняет (не заменяет) текст отказа конфигурации уведомлением о
+    снятых переменных, если такие обнаружены (FR-D: отказ называет и команду
+    восстановления, и заданную, но не читаемую переменную)."""
+    notice = legacy_config_notice()
+    return message if notice is None else f"{message}\n{notice}"
 
 
 def redact_secrets(text: str) -> str:
@@ -151,11 +252,10 @@ def redact_secrets(text: str) -> str:
     сторонней зависимости, которая не следует той же дисциплине), значение маскируется
     здесь перед печатью, а не полагается только на дисциплину каждого источника ошибки.
 
-    ADR-025: `KTALK_PERSONAL_API_KEY` снята из модели `Settings` (не credential
-    больше), но её значение всё ещё способно попасть в вывод через однократное
-    предупреждение (FR-43) — читается здесь напрямую из окружения, единственное
-    место кода, всё ещё смотрящее на эту переменную, и ради маскирования, не
-    ради credential.
+    ADR-027 (обобщение ADR-025 с одной переменной на пять): значение каждой из
+    `_LEGACY_VARS` читается напрямую из окружения только ради маскирования —
+    никогда не сохраняется отдельно от текста, который оно чистит, и не
+    используется как credential/URL/путь.
     """
     try:
         settings = Settings()
@@ -163,25 +263,8 @@ def redact_secrets(text: str) -> str:
         settings = None
     if settings is not None and settings.ktalk_session_token:
         text = text.replace(settings.ktalk_session_token, "***REDACTED***")
-    legacy_key = os.environ.get(_LEGACY_PERSONAL_API_KEY_VAR)
-    if legacy_key:
-        text = text.replace(legacy_key, "***REDACTED***")
+    for name in _LEGACY_VARS:
+        value = os.environ.get(name)
+        if value:
+            text = text.replace(value, "***REDACTED***")
     return text
-
-
-def warn_if_legacy_key_present() -> None:
-    """FR-43: обнаружение снятой `KTALK_PERSONAL_API_KEY` не проходит молча.
-
-    Печатает на stderr ровно одну статичную строку (не интерполирует значение
-    переменной — не полагается только на постфактум-маскирование) и продолжает:
-    предупреждение не блокирует команду. Вызывается один раз за процесс, из
-    `cli.py::main()` до диспетчеризации команды — масштаб «once per invocation»
-    без счётчика/памяти состояния, а не «once per HTTP request».
-    """
-    if not os.environ.get(_LEGACY_PERSONAL_API_KEY_VAR):
-        return
-    message = (
-        f"Режим персонального API-ключа снят (ADR-025) — {_LEGACY_PERSONAL_API_KEY_VAR} "
-        "не используется. Работа продолжается на сессионном токене (см. README)."
-    )
-    print(redact_secrets(message), file=sys.stderr)

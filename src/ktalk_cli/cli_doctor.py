@@ -16,11 +16,15 @@ from __future__ import annotations
 
 import asyncio
 import json
-import os
 
 from ktalk_cli import token_file
 from ktalk_cli.client import KTalkClient, KTalkError
-from ktalk_cli.config import KTalkConfigError, Settings, redact_secrets
+from ktalk_cli.config import (
+    KTalkConfigError,
+    Settings,
+    detect_legacy_config,
+    redact_secrets,
+)
 from ktalk_cli.host_config import HostConfigError, discover_host_config
 
 
@@ -81,10 +85,29 @@ def _auth_item() -> tuple[dict, bool]:
     return {"alive": status.alive, "note": status.note}, not status.alive
 
 
-def _workspace_item() -> dict:
-    settings = Settings()
-    source = "env:KTALK_BASE_URL" if os.environ.get("KTALK_BASE_URL") else "default"
-    return {"base_url": settings.ktalk_base_url, "source": source}
+def _workspace_item() -> tuple[dict, bool]:
+    """ADR-027: адрес стенда — обязательное значение из `config.toml`; его
+    отсутствие проваливает `doctor` (раньше не могло: плейсхолдер-домен всегда
+    присутствовал — сам этот факт и есть снятый дефект FR-B).
+
+    Испорченный/будущей схемы `config.toml` роняет саму сборку `Settings()`
+    (model_validator читает `talk_config.read_base_url()`, который поднимает
+    `KTalkConfigError`) — эта находка code-review держит конструктор внутри
+    того же `try`, что и доступ к `.base_url`, чтобы `doctor` пережил сломанную
+    конфигурацию и показал её как проваленный пункт, а не упал целиком."""
+    try:
+        settings = Settings()
+        base_url = settings.base_url
+    except KTalkConfigError as exc:
+        return {"base_url": None, "source": "не задан", "error": redact_secrets(str(exc))}, True
+    return {"base_url": base_url, "source": "config.toml"}, False
+
+
+def _legacy_env_item() -> tuple[list[dict], bool]:
+    """FR-D (ADR-027 п.3): обнаруженные снятые переменные — имена и источники,
+    значений нет ни в каком виде. Обнаружение не блокирует: `failed` всегда
+    `False`, пункт никогда не попадает в `failed_items`."""
+    return detect_legacy_config(), False
 
 
 def _host_config_item() -> tuple[dict, bool]:
@@ -106,8 +129,12 @@ def _print_human(payload: dict, failed: list[str]) -> None:
           f"usable={payload['token_file']['usable']} ({payload['token_file']['path']})")
     print(f"auth: alive={payload['auth']['alive']}"
           + (f" ({payload['auth']['note']})" if payload["auth"]["note"] else ""))
-    print(f"workspace: {payload['workspace']['base_url']} ({payload['workspace']['source']})")
+    workspace = payload["workspace"]
+    print(f"workspace: {workspace['base_url'] or '—'} ({workspace['source']})")
     print(f"host_config: {payload['host_config']['status']}")
+    if payload["legacy_env"]:
+        names = ", ".join(f"{f['name']} ({f['source']})" for f in payload["legacy_env"])
+        print(f"legacy_env: {names} — заданы, но больше не читаются")
     if failed:
         print(f"Провалено: {', '.join(failed)}")
     else:
@@ -118,8 +145,9 @@ def cmd_doctor(_reg, args) -> int:
     version, v_failed = _version_item(args.expect_min_version)
     token, t_failed = _token_item()
     auth, a_failed = _auth_item()
-    workspace = _workspace_item()
+    workspace, w_failed = _workspace_item()
     host_config, h_failed = _host_config_item()
+    legacy_env, _ = _legacy_env_item()
 
     failed = [
         name
@@ -127,6 +155,7 @@ def cmd_doctor(_reg, args) -> int:
             ("version", v_failed),
             ("token_file", t_failed),
             ("auth", a_failed),
+            ("workspace", w_failed),
             ("host_config", h_failed),
         )
         if flag
@@ -137,6 +166,7 @@ def cmd_doctor(_reg, args) -> int:
         "auth": auth,
         "workspace": workspace,
         "host_config": host_config,
+        "legacy_env": legacy_env,
         "ok": not failed,
         "failed_items": failed,
     }

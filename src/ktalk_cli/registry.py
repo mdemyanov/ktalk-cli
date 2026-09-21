@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 import re
 import sqlite3
-from datetime import date, timedelta
+from datetime import date
 from pathlib import Path
 
 SCHEMA_VERSION = "1"
@@ -542,21 +542,3 @@ class Registry:
         if cur.rowcount == 0:
             raise KeyError((recording_id, ktalk_id))
         self._conn.commit()
-
-    def expire_new(self, *, now: str | None = None, days: int = 7) -> list[str]:
-        now = now or today_str()
-        cutoff = (date.fromisoformat(now) - timedelta(days=days)).isoformat()
-        rows = self._conn.execute(
-            "SELECT recording_id FROM recordings WHERE status='new' AND date < ? "
-            "ORDER BY recording_id",
-            (cutoff,),
-        ).fetchall()
-        expired = [r[0] for r in rows]
-        if expired:
-            self._conn.execute(
-                "UPDATE recordings SET status='skipped', processed_at=?, updated_at=? "
-                "WHERE status='new' AND date < ?",
-                (now, now, cutoff),
-            )
-            self._conn.commit()
-        return expired

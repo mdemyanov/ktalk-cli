@@ -249,9 +249,11 @@ def test_nfr14_2_explicit_cli_db_flag_inside_sync_dir_produces_warning(
 ):
     """Code review (epic-capability-pairing, Р4): `warn_if_sync_dir` реализована и
     покрыта юнит-тестом выше, но до этой правки вызывалась ровно из одной точки —
-    `resolve_db_path` в ветке машинного дефолта (`config.py`). Ветки `--db` и
-    `KTALK_REGISTRY_DB` возвращали путь ДО вызова — оператор, указавший
-    `--db ~/Dropbox/registry.db`, предупреждения не получал вовсе.
+    `resolve_db_path` в ветке машинного дефолта (`config.py`). Ветка `--db`
+    возвращала путь ДО вызова — оператор, указавший `--db ~/Dropbox/registry.db`,
+    предупреждения не получал вовсе (ветка `KTALK_REGISTRY_DB` того же дефекта
+    снята ADR-027 вместе с самой переменной; её место в этом классе тестов занял
+    `registry.db_path` из `.ktalk.toml`, см. соседний тест).
 
     Регрессия обязана идти через реальный вход пользователя (`ktalk --db ... list`),
     не дёргать `warn_if_sync_dir`/`resolve_db_path` напрямую в обход `main()` —
@@ -273,14 +275,24 @@ def test_nfr14_2_explicit_cli_db_flag_inside_sync_dir_produces_warning(
     )
 
 
-def test_nfr14_2_explicit_env_var_inside_sync_dir_produces_warning(tmp_path, capsys, monkeypatch):
-    """Тот же дефект (Р4), второй из двух источников, обходящих предупреждение до
-    правки — `KTALK_REGISTRY_DB`."""
-    db_path = tmp_path / "Dropbox" / "ktalk" / "registry.db"
-    db_path.parent.mkdir(parents=True)
+def test_nfr14_2_host_config_db_path_inside_sync_dir_produces_warning(tmp_path, capsys, monkeypatch):
+    """Тот же дефект (Р4), третий источник пути реестра — `.ktalk.toml`
+    проекта-хозяина (`registry.db_path`).
 
+    Редакция ADR-027: исходный предмет этого теста — ветка `KTALK_REGISTRY_DB` —
+    снят целиком (переменная больше не читается ни на одном шаге, FR-C);
+    источником-наследником средней ступени приоритета стал конфиг хозяина —
+    предмет «источник, обходивший предупреждение до правки, получает его»
+    сохранён на нём."""
+    project = tmp_path / "Dropbox" / "ktalk-project"
+    project.mkdir(parents=True)
+    (project / ".ktalk.toml").write_text(
+        '[registry]\ndb_path = "registry.db"\n', encoding="utf-8"
+    )
+
+    monkeypatch.delenv("KTALK_REGISTRY_DB", raising=False)
     monkeypatch.delenv("CLAUDE_PROJECT_DIR", raising=False)
-    monkeypatch.setenv("KTALK_REGISTRY_DB", str(db_path))
+    monkeypatch.chdir(project)
 
     from ktalk_cli.cli import main
 
@@ -288,6 +300,7 @@ def test_nfr14_2_explicit_env_var_inside_sync_dir_produces_warning(tmp_path, cap
     assert rc == 0
     captured = capsys.readouterr()
     assert "Dropbox" in captured.err, (
-        "KTALK_REGISTRY_DB внутри распознаваемого каталога синхронизации обязан "
-        "предупредить в stderr (NFR-14 AC-2), а не пройти молча"
+        "registry.db_path из .ktalk.toml внутри распознаваемого каталога "
+        "синхронизации обязан предупредить в stderr (NFR-14 AC-2), а не пройти "
+        "молча"
     )

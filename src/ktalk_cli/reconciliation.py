@@ -26,12 +26,16 @@ def compare_id_sets(fetched: list[str], existing: list[str]) -> dict:
 
 
 def dry_run_report(fetched_ids: list[str], existing_ids: list[str]) -> dict:
-    """Отчёт для `ktalk sync --dry-run` (FR-15 AC-2/AC-3).
+    """Отчёт для `ktalk sync --dry-run` (FR-15 AC-2/AC-3 в редакции FR-H, ADR-027 п.5).
 
-    `ok=True` — можно продолжать обычную синхронизацию (полное совпадение либо
-    реестр ещё пуст, сверивать не с чем). `ok=False` — расхождение идентификаторов,
-    боевой sync заблокирован до осознанного решения оператора (используется как
-    exit-код CLI, по аналогии с уже принятым в проекте `migrate --dry-run`).
+    `ok=True` — можно продолжать обычную синхронизацию: полное совпадение,
+    реестр ещё пуст, либо расхождение только по `only_in_fetched` (новые записи
+    upstream — обычный случай, не дрейф). `ok=False` — непустой
+    `only_in_existing`: идентификаторы, присутствующие в реестре, отсутствуют в
+    свежевыгруженном окне — признак возможной потери или пересчёта
+    идентификаторов, боевой sync заблокирован до осознанного решения оператора
+    (используется как exit-код CLI, по аналогии с уже принятым в проекте
+    `migrate --dry-run`).
     """
     if not existing_ids:
         return {
@@ -44,13 +48,19 @@ def dry_run_report(fetched_ids: list[str], existing_ids: list[str]) -> dict:
             "only_in_existing": [],
         }
     comparison = compare_id_sets(fetched_ids, existing_ids)
-    mismatch = bool(comparison["only_in_fetched"] or comparison["only_in_existing"])
-    message = (
-        "Обнаружено расхождение идентификаторов — боевой sync заблокирован до "
-        "осознанного решения оператора."
-        if mismatch
-        else "Идентификаторы полностью совпадают — можно продолжать обычную синхронизацию."
-    )
+    mismatch = bool(comparison["only_in_existing"])
+    if mismatch:
+        message = (
+            "Обнаружено расхождение идентификаторов — боевой sync заблокирован до "
+            "осознанного решения оператора."
+        )
+    elif comparison["only_in_fetched"]:
+        message = (
+            "Идентификаторы, найденные только в выгруженном окне, — новые записи "
+            "upstream, не расхождение: боевой sync не блокируется."
+        )
+    else:
+        message = "Идентификаторы полностью совпадают — можно продолжать обычную синхронизацию."
     return {
         "ok": not mismatch,
         "message": message,

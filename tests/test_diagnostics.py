@@ -24,17 +24,50 @@ def base_url():
 # --- FR-5: диагностика протухшего токена -------------------------------------------------
 
 
-async def test_ac_fr5_2_401_session_mentions_session_token_var(
-    httpx_mock: HTTPXMock, base_url
+async def test_ac_fr5_2_401_session_names_legacy_var_only_when_actually_set(
+    httpx_mock: HTTPXMock, base_url, monkeypatch
 ):
-    """AC FR-5/2: 401 в session-режиме -> сообщение указывает на KTALK_SESSION_TOKEN."""
+    """AC FR-5/2, редакция security review ADR-027 (issue #13, SEC-001): 401 в
+    session-режиме больше не упоминает `KTALK_SESSION_TOKEN` безусловно — та же
+    формулировка `_with_legacy_notice`, что и остальные отказы конфигурации,
+    называет переменную только когда она реально задана в окружении."""
+    for name in (
+        "KTALK_SESSION_TOKEN",
+        "KTALK_PERSONAL_API_KEY",
+        "KTALK_REGISTRY_DB",
+        "KTALK_BASE_URL",
+        "KTALK_TOKEN_FILE",
+    ):
+        monkeypatch.delenv(name, raising=False)
     httpx_mock.add_response(status_code=401)
 
     from ktalk_cli.client import KTalkAuthError, KTalkClient
 
     async with KTalkClient(base_url=base_url, session_token="sess-1") as client:
-        with pytest.raises(KTalkAuthError, match="KTALK_SESSION_TOKEN"):
+        with pytest.raises(KTalkAuthError) as exc_info:
             await client.list_recordings()
+
+    assert "KTALK_SESSION_TOKEN" not in str(exc_info.value)
+
+
+async def test_ac_fr5_2c_401_session_names_legacy_var_when_it_is_set(
+    httpx_mock: HTTPXMock, base_url, monkeypatch
+):
+    """Обратный случай предыдущего теста: `KTALK_SESSION_TOKEN` реально задана
+    (частая причина — блок `env` в settings.json) — сообщение называет её по
+    имени, значение не печатается."""
+    monkeypatch.setenv("KTALK_SESSION_TOKEN", "leaked-value-must-not-appear")
+    httpx_mock.add_response(status_code=401)
+
+    from ktalk_cli.client import KTalkAuthError, KTalkClient
+
+    async with KTalkClient(base_url=base_url, session_token="sess-1") as client:
+        with pytest.raises(KTalkAuthError) as exc_info:
+            await client.list_recordings()
+
+    message = str(exc_info.value)
+    assert "KTALK_SESSION_TOKEN" in message
+    assert "leaked-value-must-not-appear" not in message
 
 
 async def test_ac_fr5_2b_403_session_generic_access_denied_no_scope_concept(
