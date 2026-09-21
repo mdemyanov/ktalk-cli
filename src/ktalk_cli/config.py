@@ -198,7 +198,14 @@ def detect_legacy_config() -> list[dict]:
     if dotenv.is_file():
         try:
             for line in dotenv.read_text(encoding="utf-8", errors="ignore").splitlines():
-                key = line.strip().split("=", 1)[0].strip()
+                stripped = line.strip()
+                # Находка code-review: форма `export KEY=value` — типовая для
+                # `.env`, подключаемого через `source .env` в конфигурации
+                # оболочки (FR-D молчал об этом файле, а он как раз и поставлял
+                # токен) — префикс `export ` перед именем не распознавался.
+                if stripped.startswith("export "):
+                    stripped = stripped[len("export "):].lstrip()
+                key = stripped.split("=", 1)[0].strip()
                 if key in _LEGACY_VARS and key not in seen:
                     found.append({"name": key, "source": ".env в рабочем каталоге"})
                     seen.add(key)

@@ -19,11 +19,12 @@ from __future__ import annotations
 
 import os
 import tomllib
+import unicodedata
 import urllib.parse
 from pathlib import Path
 
 from ktalk_cli.config import KTalkConfigError
-from ktalk_cli.fs_guard import refuse_symlinked_parent
+from ktalk_cli.fs_guard import open_temp_exclusive, refuse_symlinked_parent
 
 _SCHEMA_VERSION = 1
 
@@ -85,7 +86,11 @@ def write_base_url(value: str) -> Path:
     находка Major): значение отклоняется здесь, ДО записи, файл не появляется.
     """
     candidate = value.strip()
-    if any(ord(ch) < 0x20 for ch in candidate):
+    # Находка code-review: `ord(ch) < 0x20` пропускала DEL (U+007F) и C1
+    # (U+0080-U+009F) — значение с таким символом проходило дальше и портило
+    # TOML-документ на диске. `unicodedata.category(ch) == "Cc"` покрывает весь
+    # диапазон control-символов (C0 и C1, включая DEL) одним условием.
+    if any(unicodedata.category(ch) == "Cc" for ch in candidate):
         raise ValueError(
             "Адрес стенда не должен содержать управляющие символы (перевод "
             "строки, таб и т.п.). Значение не записано."
@@ -106,7 +111,7 @@ def write_base_url(value: str) -> Path:
     content = f'schema_version = {_SCHEMA_VERSION}\n\n[talk]\nbase_url = "{escaped}"\n'
 
     tmp = path.with_name(path.name + ".tmp")
-    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o644)
+    fd = open_temp_exclusive(tmp, 0o644)
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as handle:
             handle.write(content)

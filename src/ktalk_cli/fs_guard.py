@@ -15,7 +15,30 @@ Minor): `path.parent.mkdir(..., exist_ok=True)` не проверяет, не я
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
+
+
+def open_temp_exclusive(tmp: Path, mode: int) -> int:
+    """Открывает промежуточный `.tmp` без TOCTOU-окна (находка code-review
+    DEV-003): `refuse_symlinked_parent` проверяет итоговый путь и его
+    родителя, но сам `os.open(.tmp)` открывался обычными флагами, без
+    `O_NOFOLLOW`/`O_EXCL` — симлинк, подложенный на место `.tmp` между
+    проверкой и открытием, оставался рабочим путём записи.
+
+    `O_NOFOLLOW` отказывается идти по уже существующему симлинку. `O_EXCL`
+    отказывается, если `.tmp` уже существует (обычный файл — остаток
+    прерванной записи, либо симлинк, подложенный другим локальным
+    пользователем) — обрабатывается только безобидная ветка: остаток
+    удаляется (`unlink` никогда не идёт по симлинку) и попытка повторяется
+    один раз; если атакующий выиграл гонку заново, вторая попытка тоже
+    проваливается — тихого успеха через подмену нет."""
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW
+    try:
+        return os.open(tmp, flags, mode)
+    except FileExistsError:
+        os.unlink(tmp)
+        return os.open(tmp, flags, mode)
 
 
 def refuse_symlinked_parent(path: Path) -> None:

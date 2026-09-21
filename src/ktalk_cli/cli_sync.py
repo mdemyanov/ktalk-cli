@@ -17,7 +17,6 @@ from ktalk_cli.config import (
     KTalkConfigError,
     Settings,
     detect_legacy_config,
-    legacy_config_notice,
     redact_secrets,
 )
 from ktalk_cli.enrichment import enrich_batch, map_participants
@@ -31,20 +30,56 @@ _STATUSES = ("new", "processing", "done", "skipped", "partial")
 
 _FIRST_SYNC_FALLBACK_DAYS = 90  # решение с запасом, не замер — ADR-027 п.4
 _SYNC_OVERLAP_DAYS = 1  # запас на задержку появления записи в выдаче API — ADR-027 п.4
+_SYNC_FLOOR_DAYS = 7  # пол окна — прежняя гарантия, code-review ADR-027 п.4
 
 
 def _print_json(data) -> None:
     print(json.dumps(data, ensure_ascii=False, indent=2))
 
 
+def _validated_last_synced(reg: Registry) -> str | None:
+    """Читает `meta.last_synced` и проверяет его как факт о реестре (находка
+    code-review): `date.fromisoformat` на испорченном значении даёт голый
+    `ValueError`, не называющий ни поле, ни файл, ни способ починки; значение
+    из будущего давало бы пустое окно, молча отрапортованное как успех — обе
+    ветки становятся явным `KTalkConfigError` до вычисления окна."""
+    value = reg.get_meta("last_synced")
+    if value is None:
+        return None
+    try:
+        parsed = date.fromisoformat(value)
+    except ValueError as exc:
+        raise KTalkConfigError(
+            f"Поле `last_synced` в реестре повреждено ({value!r}) — ожидается "
+            "дата ISO-8601 (YYYY-MM-DD). Почините значение в таблице `meta` "
+            "реестра (`UPDATE meta SET value='YYYY-MM-DD' WHERE "
+            "key='last_synced'`) или сотрите его, чтобы sync выполнил фолбэк "
+            "первого запуска (90 дней)."
+        ) from exc
+    if parsed > date.today():
+        raise KTalkConfigError(
+            f"Поле `last_synced` в реестре указывает дату из будущего "
+            f"({value}) — окно синхронизации было бы пустым, а успех "
+            "отрапортован молча. Почините значение в таблице `meta` реестра "
+            "(`UPDATE meta SET value='YYYY-MM-DD' WHERE key='last_synced'`) "
+            "или сотрите его."
+        )
+    return value
+
+
 def _window_start(days: int | None, last_synced: str | None) -> str:
     """Нижняя граница окна sync в формате YYYY-MM-DD (ADR-027 п.4, FR-G).
 
     Явный `--days N` полностью перекрывает оба остальных случая (FR-G AC2,
-    регрессия). Без него — `last_synced` минус суточный запас: запись,
-    родившаяся накануне `last_synced`, но появившаяся в выдаче API с задержкой
-    обработки, не теряется, а повторная выборка уже известного `recording_id`
-    не создаёт дубликата (`upsert_recording` матчит по первичному ключу).
+    регрессия). Без него — `min(last_synced - 1 день, today - 7 дней)`:
+    суточный запас закрывает случай записи, родившейся накануне `last_synced`,
+    но появившейся в выдаче API с задержкой обработки (повторная выборка уже
+    известного `recording_id` не создаёт дубликата — `upsert_recording`
+    матчит по первичному ключу), а пол в 7 дней сохраняет прежнюю гарантию при
+    частой синхронизации: без него `last_synced` минус сутки при ежедневном
+    прогоне даёт окно в двое суток, и запись, появившаяся в выдаче с
+    длительной задержкой, выпадает из каждого последующего окна и не
+    синхронизируется никогда (code-review 2026-09-21).
     Пустой `last_synced` (первый запуск) — фолбэк 90 дней: цена завышения —
     лишние страницы пагинации (та же идемпотентность upsert), цена занижения —
     ровно дефект, который открыл это требование.
@@ -52,9 +87,9 @@ def _window_start(days: int | None, last_synced: str | None) -> str:
     if days is not None:
         return (date.today() - timedelta(days=days)).isoformat()
     if last_synced:
-        return (
-            date.fromisoformat(last_synced) - timedelta(days=_SYNC_OVERLAP_DAYS)
-        ).isoformat()
+        overlap = date.fromisoformat(last_synced) - timedelta(days=_SYNC_OVERLAP_DAYS)
+        floor = date.today() - timedelta(days=_SYNC_FLOOR_DAYS)
+        return min(overlap, floor).isoformat()
     return (date.today() - timedelta(days=_FIRST_SYNC_FALLBACK_DAYS)).isoformat()
 
 
@@ -101,7 +136,7 @@ def _sync_dry_run(reg: Registry, recordings: list[dict], args) -> int:
     и предохранитель, который срабатывает всегда, то есть не работает. Окно
     сверки — то же `_window_start`, что окно выборки (ADR-027 п.4).
     """
-    start_from = _window_start(args.days, reg.get_meta("last_synced"))
+    start_from = _window_start(args.days, _validated_last_synced(reg))
     existing_ids = [
         r["recording_id"] for r in reg.list_recordings() if (r["date"] or "") >= start_from
     ]
@@ -117,7 +152,11 @@ def cmd_sync(reg: Registry, args) -> int:
     # ADR-027 п.4: `last_synced` читается ДО выборки — meta пишется только
     # ПОСЛЕ успешного sync, значит для текущего прогона значение всегда
     # предыдущего запуска, гонки внутри одного процесса нет.
-    start_from = _window_start(args.days, reg.get_meta("last_synced"))
+    try:
+        start_from = _window_start(args.days, _validated_last_synced(reg))
+    except KTalkConfigError as exc:
+        print(redact_secrets(str(exc)), file=sys.stderr)
+        return 1
     try:
         recordings, enriched = asyncio.run(
             _fetch_recordings(start_from, enrich=not args.dry_run)
@@ -188,7 +227,7 @@ def cmd_auth_status(reg: Registry, args) -> int:
     print(f"alive: {status.alive}")
     if status.note:
         print(f"note: {status.note}")
-    notice = legacy_config_notice()
-    if notice is not None:
-        print(redact_secrets(notice), file=sys.stderr)
+    # Находка code-review: `main()` уже печатает `legacy_config_notice()` ровно
+    # один раз на процесс до диспетчеризации любой команды (ADR-027 §3,
+    # контракт «одна строка на процесс») — повторный вывод здесь дублировал её.
     return 0 if status.alive else 1

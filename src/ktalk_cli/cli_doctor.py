@@ -88,12 +88,18 @@ def _auth_item() -> tuple[dict, bool]:
 def _workspace_item() -> tuple[dict, bool]:
     """ADR-027: адрес стенда — обязательное значение из `config.toml`; его
     отсутствие проваливает `doctor` (раньше не могло: плейсхолдер-домен всегда
-    присутствовал — сам этот факт и есть снятый дефект FR-B)."""
-    settings = Settings()
+    присутствовал — сам этот факт и есть снятый дефект FR-B).
+
+    Испорченный/будущей схемы `config.toml` роняет саму сборку `Settings()`
+    (model_validator читает `talk_config.read_base_url()`, который поднимает
+    `KTalkConfigError`) — эта находка code-review держит конструктор внутри
+    того же `try`, что и доступ к `.base_url`, чтобы `doctor` пережил сломанную
+    конфигурацию и показал её как проваленный пункт, а не упал целиком."""
     try:
+        settings = Settings()
         base_url = settings.base_url
-    except KTalkConfigError:
-        return {"base_url": None, "source": "не задан"}, True
+    except KTalkConfigError as exc:
+        return {"base_url": None, "source": "не задан", "error": redact_secrets(str(exc))}, True
     return {"base_url": base_url, "source": "config.toml"}, False
 
 
