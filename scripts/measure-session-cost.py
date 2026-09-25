@@ -1,8 +1,17 @@
 #!/usr/bin/env python3
 # /// script
 # requires-python = ">=3.11"
-# dependencies = []
+# dependencies = ["pyyaml"]
 # ///
+# ^ pyyaml нужен РЕЖИМУ `--journal-projection`: он зовёт И1 (`check_lesson_destiny`), а тот
+# читает реестр судеб `parse_yaml_file`. До правки шапка объявляла `dependencies = []`, и
+# заявленная Д2 возможность на своём же документированном пути вызова НЕ РАБОТАЛА:
+#   uv run  scripts/measure-session-cost.py --journal-projection <журнал> -> ERROR: PyYAML не установлен
+#   python3 scripts/measure-session-cost.py --journal-projection <журнал> -> 25 строк
+# Зелёной сьюта при этом была: все тесты зовут прибор через `python3`, где системный pyyaml
+# есть (ревью NA-EPIC-56, находка №4). Импорт `yaml` остаётся ЛЕНИВЫМ (внутри
+# `_lesson_destiny_module`), поэтому `wave-brief.py` с `dependencies = []`, подгружающий этот
+# модуль по пути, зависимость не наследует — проверено прогоном обоих приборов под `uv run`.
 """Прибор цены сессии и вердикт по бюджету — ADR-102 Д1/Д2 (NA-EPIC-52, задача DEV-448).
 
 Единица счёта — УНИКАЛЬНЫЙ `message.id`: одно обращение к модели записано в транскрипт
@@ -62,6 +71,13 @@ BRIEF_RUNNER = "wave-brief.py"   # §13.3: брифом считается ЗА�
 ASSIGN_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
 REDIRECT_RE = re.compile(r"(?:^|\s)\d?>>?\s*([^\s&|;<>]+)")
 GATE_CLASSES = ("pytest", "check.sh")   # порог §7: `pytest` ∪ `check.sh`, союз по КОМАНДЕ
+
+
+# Д4 ADR-114: пятый исход управляемых файлов — файл ВНЕ перечня `readBudgets`, чей оборот за
+# сессию превысил 1× веса. Кандидаты ищутся ТЕМ ЖЕ текстом команды, что и объявленные записи
+# (`read_of`, ниже) — никакого нового источника текста не заводится, только более широкий
+# набор относительных путей `.md`, которые эта команда упоминает.
+CANDIDATE_PATH_RE = re.compile(r"[\w][\w./-]*\.md\b")
 
 
 class BudgetError(Exception):
@@ -275,7 +291,33 @@ def head_of(tool: tuple) -> str:
     return text[:70] + ("…" if len(text) > 70 else "")
 
 
-def measure(name: str, path: pathlib.Path, pause: int) -> dict:
+def read_of(tool: tuple) -> str:
+    """Полный текст входа вызова — для сверки с путями управляемых файлов. Голова (`head_of`)
+    здесь не годится: она обрезана 70 символами, и путь в конце длинной команды пропал бы."""
+    name, inp, _ = tool
+    if name == "Bash":
+        return str(inp.get("command", ""))
+    return " ".join(str(inp.get(k, "")) for k in ("file_path", "path", "pattern", "glob"))
+
+
+def _candidate_paths(commands: list) -> set[str]:
+    """Все относительные `.md`-пути, упомянутые в Bash-командах актора — кандидаты «вне
+    перечня» для пятого исхода Д4. Область НЕ ограничена `content/`: правило Д4 общее — любой
+    файл, замеченный сессией и не объявленный `readBudgets`, а не только навигационный слой.
+
+    Путь берётся через `read_of`, а не из одного ключа `command`. Прежняя форма перебирала
+    ТОЛЬКО Bash-вызовы и была слепа к нативному `Read`/`Grep`/`Glob` — то есть к основному
+    пути чтения у потребителя. Замер (ревью NA-EPIC-56, находка №2): один и тот же файл,
+    прочитанный дважды по 1500 Б при весе 2000, давал «не в перечне — оборот 1.50×» через
+    `cat` и НИ ОДНОЙ строки через `Read`. Молчание было неотличимо от «ни один файл вне
+    перечня порог не превысил» — ровно тот класс, ради которого пятый исход и заведён."""
+    found: set[str] = set()
+    for _, t in commands:
+        found |= set(CANDIDATE_PATH_RE.findall(read_of(t)))
+    return found
+
+
+def measure(name: str, path: pathlib.Path, pause: int, managed: tuple = ()) -> dict:
     """Метрики одного актора. Каждая величина здесь — либо порогуемая (§3), либо печатаемая
     без вердикта (норма спеки «A measured quantity has no threshold»)."""
     calls_by_id, results = read_actor(path)
@@ -305,6 +347,23 @@ def measure(name: str, path: pathlib.Path, pause: int) -> dict:
         for wts, target in written:
             if ts > wts and target in touched:
                 reread.append(target)
+    # Чтение управляемого файла считается по ВСЕЙ сессии (Д9): окна `TOP_RESULTS` и
+    # `EARLY_CALLS`/`EARLY_LIMIT` для этой величины сняты — свои исходные предикаты они
+    # исполняют по-прежнему, но прочтение целиком на сороковом обращении ими невидимо.
+    # Д4 ADR-114: `tracked` расширяет `managed` кандидатами вне перечня — иначе пятому исходу
+    # («не в перечне, оборот N×») нечем было бы измерить оборот файла, о котором `readBudgets`
+    # молчит.
+    tracked = tuple(managed) + tuple(sorted(_candidate_paths(commands) - set(managed)))
+    reads = {rel: [0, 0, "", 0] for rel in tracked}
+    for _, rid, size in results:
+        text = read_of(by_id.get(rid, ("", {}, "")))
+        for rel in tracked:
+            if rel and rel in text:
+                slot = reads[rel]
+                slot[0] += size
+                slot[3] += 1
+                if size > slot[1]:
+                    slot[1], slot[2] = size, head_of(by_id.get(rid, ("", {}, "")))
     ranked = []
     for rts, rid, size in results:
         weight = sum(1 for c in calls if c.ts > rts)
@@ -328,7 +387,7 @@ def measure(name: str, path: pathlib.Path, pause: int) -> dict:
         "max_cold_write": max([c.write for c in cold] or [0]),
         "multi": sum(1 for c in calls if len(c.tools) > 1),
         "classes": classes, "searches": searches, "slice_at": slice_at,
-        "reread": reread, "ranked": ranked, "early": early, "brief": brief,
+        "reread": reread, "ranked": ranked, "early": early, "brief": brief, "reads": reads,
         "weighted": sum(w for w, _, _, _ in ranked),
     }
 
@@ -389,6 +448,143 @@ def report(actors: list[dict], sid: str, pause: int) -> list[str]:
     out += [f"    {n}: {size} символов — `{head}`" for n, size, head in early] \
         or ["    превысивших предел нет"]
     return out + [""]
+
+
+def parse_read_budgets(raw: str) -> list[dict]:
+    """Перечень управляемых файлов (Д8, расширен Д1/Д2/Д4 ADR-114) — ТЕМ ЖЕ ручным разбором,
+    что `sessionCostBudget`.
+
+    Библиотеки YAML в этом файле нет по причине, объявленной докстрокой `parse_budget`, и
+    вторым читателем формата прибор не обзаводится: разбор один, ключа два. Форма записи —
+    `path`, `bytes` (число ЛИБО null при НАЗВАННОМ `status`), `keys` (список измерений в
+    скобках, `[волна]`/`[судьба, волна]`/`[]` — единственная форма списка, которую несёт этот
+    конфиг, поэтому разбор скобочного списка живёт ЗДЕСЬ и нигде больше), необязательный
+    `keyed-in` (Д2 ADR-114: измерение объявлено НЕ в самом файле, а в НАЗВАННОМ реестре).
+    """
+    m = re.search(r"^readBudgets:[^\n]*\n", raw, re.M)
+    if not m:
+        return []
+    out: list[dict] = []
+    for line in raw[m.end():].splitlines():
+        if line.strip() and not line.startswith((" ", "\t")):
+            break
+        body = line.strip()
+        if not body or body.startswith("#"):
+            continue
+        if body.startswith("- "):
+            out.append({})
+            body = body[2:]
+        if not out:
+            raise BudgetError(f"поле `{body}` стоит вне записи `readBudgets`")
+        key, value, _ = _kv(body)
+        if value.startswith("[") and value.endswith("]"):
+            value = [v.strip() for v in value[1:-1].split(",") if v.strip()]
+        out[-1][key] = value
+    return out
+
+
+def _weight_outcome(total: int, size: int) -> str:
+    """Д4/AC-024/AC-025 ADR-114: порог «не дороже одного раза» меряется ЖИВЫМ весом файла
+    (`wc -c`), а НЕ бюджетом чтения (`bytes`, ADR-102 Д4/ADR-108 Д9) — это отдельная величина,
+    печатаемая ДОПОЛНИТЕЛЬНО к состоянию budget-класса, а не вместо него: файл, читанный кусками
+    сверх бюджета, но НИЖЕ собственного веса, остаётся «не дороже одного раза» (AC-024), а
+    читанный сверх ВЕСА обязан называть множитель, а не «в пределах» (AC-025). Пусто, если файл
+    в сессии не назван вовсе — оборот без чтения не определён."""
+    if not total or not size:
+        return ""
+    ratio = total / size
+    if ratio <= 1:
+        return f"; прочитан не дороже одного раза (вес {size}, оборот {ratio:.2f}×)"
+    return f"; ПРЕВЫШЕНИЕ веса файла — {ratio:.2f}× (вес {size})"
+
+
+def _invalid_budget_note(budget: str | None, size: int) -> str:
+    """Д4/AC-027 ADR-114: `bytes`, не МЕНЬШИЙ живого веса файла, никогда не сработает как
+    бюджет — запись отклоняется ПОИМЁННО, называя оба числа, а не принимается молча как
+    рабочая (строгое неравенство — граница `bytes == size` тоже невалидна)."""
+    if budget is None or int(budget) < size:
+        return ""
+    return (f"; запись отклонена как невалидная: bytes={budget} не меньше живого веса {size} "
+            f"(AC-027, строгое неравенство)")
+
+
+def managed_lines(actors: list[dict], budgets: list[dict]) -> list[str]:
+    """Наблюдаемость «прочитан целиком» — Д9: по каждой записи РОВНО ОДНА строка из четырёх
+    исходов, и все четыре отличимы от `NOT-MEASURED:` (Д5).
+
+    Граница «целиком» снимается над самим файлом В МОМЕНТ ЗАМЕРА и константой не
+    записывается никогда: константа не сдвинулась бы вместе с ростом файла, и отчёт
+    продолжал бы звать выдержку полным прочтением.
+    """
+    out = ["", "управляемые файлы (перечень и бюджет чтения — конфигурация дерева):"]
+    if not budgets:
+        out.append(f"  перечень не объявлен: ключа управляемых файлов в {GATES.name} нет — "
+                   "тихий проход (ADR-031 Д3), ноль строк вместо молчания")
+        return out
+    for entry in budgets:
+        rel = str(entry.get("path", ""))
+        raw = str(entry.get("bytes", ""))
+        budget = raw if raw.isdigit() else None
+        status = str(entry.get("status", "") or "не назван")
+        tail = "" if budget else f" — бюджет не объявлен (status: {status})"
+        target = REPO_ROOT / rel
+        if not rel or not target.is_file():
+            out.append(f"  {rel}: {NOT_MEASURED} файла в дереве нет — записи бюджета есть, "
+                       "предмета нет (это не «не читался»)")
+            continue
+        size = target.stat().st_size
+        total, biggest, head, times = (actors and actors[0]["reads"].get(rel)
+                                       or [0, 0, "", 0])[:4]
+        for a in actors[1:]:
+            got, one, h, k = a["reads"].get(rel, [0, 0, "", 0])[:4]
+            total += got
+            times += k
+            if one > biggest:
+                biggest, head = one, h
+        if total == 0:
+            state = "в сессии не назван"
+        elif biggest >= size:
+            state = f"ПРОЧИТАН ЦЕЛИКОМ одним вызовом — `{head}`"
+        elif total >= size:
+            state = f"НАКОПЛЕНО кусками до {total} байт за {times} вызовов"
+        elif budget:
+            # Величина против бюджета названа ЧИСЛОМ, а не выдана за соблюдение: 100 017
+            # прочитанных байт при бюджете 8 192 — это ровно та цена, ради которой перечень
+            # заведён, и слово «выдержкой» одно её не показывает. `rc` строка не меняет
+            # (ADR-102 Д4): бюджет чтения — размерность, а не отказ прибора.
+            over = total - int(budget)
+            state = (f"выдержкой, {total} байт при бюджете {budget}"
+                     + (f" — ПРЕВЫШЕНИЕ бюджета на {over}" if over > 0 else ""))
+        else:
+            state = f"выдержкой, {total} байт"
+        weight_note = _weight_outcome(total, size)
+        invalid_note = _invalid_budget_note(budget, size)
+        out.append(f"  {rel}: {state}{tail}{weight_note}{invalid_note}")
+
+    # Д4 ADR-114, пятый исход: файл ВНЕ перечня, чей оборот за сессию превысил 1× веса — НАЗВАН,
+    # а не молчит и не сливается с «внесён, bytes: null» (AC-026). Строго `>`, не `>=`: ровно
+    # 1,0× граница пятого исхода — «не превысил» (спутник §10, граничное условие QA-105).
+    declared = {str(e.get("path", "")) for e in budgets}
+    unlisted: dict[str, list] = {}
+    for a in actors:
+        for rel, slot in a["reads"].items():
+            if rel in declared or not slot[0]:
+                continue
+            agg = unlisted.setdefault(rel, [0, 0, "", 0])
+            agg[0] += slot[0]
+            agg[3] += slot[3]
+            if slot[1] > agg[1]:
+                agg[1], agg[2] = slot[1], slot[2]
+    for rel in sorted(unlisted):
+        target = REPO_ROOT / rel
+        if not target.is_file():
+            continue
+        size = target.stat().st_size
+        total = unlisted[rel][0]
+        if size and total > size:
+            out.append(f"  {rel}: не в перечне управляемых файлов — оборот "
+                       f"{total / size:.2f}× ({total} байт при весе {size})")
+    return out
 
 
 def dimensions_of(actors: list[dict]) -> dict[str, tuple[int, str]]:
@@ -520,12 +716,106 @@ def check_budget(cfg: dict, measured: dict[str, tuple[int, str]], pause: int) ->
             raise BudgetError(f"размерность `{name}`: `number` не число") from None
         bad = value > number
         failed = failed or bad
-        lines.append(f"  {'\u2717' if bad else '\u2713'} {name}: измерено {value} / порог {number} / "
+        # Знак вынесен из выражения f-строки НАМЕРЕННО, а не ради вкуса: экранирование
+        # внутри выражения легально только с 3.12, а заголовок скрипта объявляет `>=3.11`.
+        # Вложенный вызов (всякий прогон из сьюты) наследует интерпретатор внешнего `uv run`
+        # и получал SyntaxError вместо замера — прибор был неисполним под объявленным полом.
+        mark = "\u2717" if bad else "\u2713"
+        lines.append(f"  {mark} {name}: измерено {value} / порог {number} / "
                      f"база {base}" + (" — превышение" if bad else ""))
     lines.append("  бюджет: превышения есть" if failed else "  бюджет: превышений нет")
     if failed:
         lines.append("__FAILED__")
     return lines
+
+
+JOURNAL_INVALID = 1
+JOURNAL_OK = 0
+
+
+def _lesson_destiny_module():
+    """`scripts/_validate_common.py` — соседний, НЕ хэшенный дефисом модуль, обычный `import`
+    после вставки `scripts/` в `sys.path`. `И1…И5 (check_lesson_destiny)` не переписываются
+    здесь (Д2 ADR-114 дословно) — читатель проекции РЕИСПОЛЬЗУЕТ существующий инвариант, а не
+    заводит второй. Лениво: `measure()`/`main()` этого прибора в обычном режиме сессии его не
+    трогают, и вызов, изолированный `uv run --script` (`dependencies = []`), не платит цену
+    импорта `pyyaml`, которого в ЕГО песочнице нет — журнальный режим документированно зовётся
+    ПЛОСКИМ `python3` (тот же приём, что тесты Лок 1/Лок 2 у `wave-brief.py`)."""
+    import sys as _sys
+
+    scripts_dir = str(pathlib.Path(__file__).resolve().parent)
+    if scripts_dir not in _sys.path:
+        _sys.path.insert(0, scripts_dir)
+    import _validate_common
+    return _validate_common
+
+
+JOURNAL_OF_I1 = "content/lessons-learned.md"
+
+
+def journal_projection(rel: str, budgets: list[dict], repo_root: pathlib.Path,
+                       *, with_notes: bool = False) -> tuple[int, list[str]]:
+    """Д2 ADR-114: журнал входит на путь чтения РЕЕСТРОМ судеб. Спрашивают реестр
+    (`keyed-in`), из журнала берут НАЗВАННУЮ строку. Полнота индекса не предполагается —
+    заперта существующим И1 (`check_lesson_destiny`): реестр, у которого живая строка
+    журнала осталась без записи исхода, отказывает и называет sha ЭТОЙ строки, а не молча
+    собирает проекцию поверх неполного индекса (документированная команда §3/§8 п.4
+    спутника ADR-114, живьём воспроизведено QA-105 на обоих исходах)."""
+    entry = next((e for e in budgets if str(e.get("path", "")) == rel), None)
+    if entry is None:
+        return JOURNAL_INVALID, [f"запись readBudgets для {rel!r} не найдена — {GATES.name}"]
+    keyed_in = entry.get("keyed-in")
+    if not keyed_in:
+        return JOURNAL_INVALID, [f"запись {rel!r} не несёт `keyed-in` — проекция журнала "
+                                 f"недоступна без объявленного реестра (Д2 ADR-114)"]
+    registry_path = repo_root / str(keyed_in)
+    if not registry_path.is_file():
+        # ADR-031 Д3/ADR-088 Д1: реестра у потребителя нет и не будет — тихий проход, а не
+        # отказ (тот же контракт, что несёт И1 сам по себе).
+        return JOURNAL_OK, [f"реестр {keyed_in} не найден — проекция не построена (это не "
+                            f"«журнал пуст», ADR-031 Д3)"]
+    common = _lesson_destiny_module()
+    # №10 ревью: И1 сверяет реестр с `content/lessons-learned.md` ЖЁСТКО
+    # (`_validate_common.py`: `repo_root / "content" / "lessons-learned.md"`), а `rel` приходит
+    # из записи `readBudgets`. Разойдись они — проверенный и прочитанный файлы стали бы разными
+    # МОЛЧА. Отказ громкий, пока предмет И1 не станет параметром.
+    if rel != JOURNAL_OF_I1:
+        return JOURNAL_INVALID, [
+            f"ОТКАЗ: И1 сверяет реестр с {JOURNAL_OF_I1!r} жёстко, а проекция запрошена для "
+            f"{rel!r} — проверенный и прочитанный файл разошлись бы молча (Д2 ADR-114)"]
+    issues = common.check_lesson_destiny(registry_path, repo_root)
+    if issues:
+        return JOURNAL_INVALID, [
+            f"ОТКАЗ: реестр {keyed_in} неполон — проекция НЕ собрана поверх неполного индекса "
+            f"(И1..И5, Д2 ADR-114):"
+        ] + [f"  {i.message}" for i in issues]
+    data = common.parse_yaml_file(registry_path)
+    records = data.get("records") if isinstance(data, dict) else None
+    records = records if isinstance(records, list) else []
+    # Адрес строки собирается ИЗ ЖУРНАЛА по ключу `row-sha`, а не из поля `row` реестра. Поле
+    # `row` не сверяется с журналом ни одним инвариантом И1..И5 — по ADR-088 Д1 оно адресует
+    # запись ЧЕЛОВЕКУ и «ключом НЕ является». Замер на живом дереве: 21 запись из 57 с журналом
+    # расходится, и ТРИ разных урока выходили в проекцию побайтово одинаковыми строками
+    # (ревью NA-EPIC-56, находка №3). Ключ — единственное, что заперто И1, из него и строим;
+    # первым полем идёт сам sha, поэтому две живые записи неразличимыми быть не могут.
+    live = {common._lesson_row_sha12(l): l
+            for l in common._lesson_table_rows(repo_root / rel)}
+    lines = []
+    for rec in records:
+        if not isinstance(rec, dict) or rec.get("archived-in"):
+            continue          # проекция — ТОЛЬКО живые записи (без archived-in), Д2 дословно
+        sha = str(rec.get("row-sha", ""))
+        row = live.get(sha)
+        if row is None:
+            continue          # запись не про живую строку — её судьбу разобрал И1 выше
+        cells = [c.strip() for c in row.strip().strip("|").split("|")]
+        addr = " | ".join(cells[:3])
+        destiny = str(rec.get("destiny", ""))
+        line = f"{sha} | {addr} | {destiny}"
+        if with_notes and rec.get("note"):
+            line += f" | {rec['note']}"
+        lines.append(line)
+    return JOURNAL_OK, lines or ["живых записей в реестре нет"]
 
 
 def resolve(raw: str) -> tuple[str, pathlib.Path]:
@@ -546,7 +836,26 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--session", dest="session_flag", help="то же самое флагом")
     ap.add_argument("--cold-pause", type=int, default=COLD_PAUSE,
                     help=f"длина паузы, выше которой обращение холодное (умолчание {COLD_PAUSE})")
+    ap.add_argument("--journal-projection", metavar="<путь readBudgets>", default=None,
+                    help="Д2 ADR-114: проекция журнала `row | destiny` по записи readBudgets, "
+                         "несущей `keyed-in` — без сессии. Документированно зовётся плоским "
+                         "`python3`, не `uv run` (дереву прибора не нужен pyyaml)")
+    ap.add_argument("--with-notes", action="store_true",
+                    help="проекция несёт поле `note` каждой записи (явный выбор — 0,27x "
+                         "журнала, выше бюджета 8192, Д2 ADR-114)")
     args = ap.parse_args(argv)
+    if args.journal_projection is not None:
+        gates_raw = GATES.read_text(encoding="utf-8") if GATES.is_file() else ""
+        try:
+            budgets = parse_read_budgets(gates_raw)
+        except BudgetError as exc:
+            print(f"ОШИБКА КОНФИГУРАЦИИ {GATES}: {exc}", file=sys.stderr)
+            return 1
+        rc, lines = journal_projection(args.journal_projection, budgets, REPO_ROOT,
+                                       with_notes=args.with_notes)
+        stream = sys.stderr if rc else sys.stdout
+        print("\n".join(lines), file=stream)
+        return rc
     raw = args.session_arg or args.session_flag or os.environ.get("CLAUDE_CODE_SESSION_ID")
     if not raw:
         print("ОТКАЗ: сессия не названа. Ступени разрешения (§1.4 спутника ADR-102): аргумент "
@@ -556,9 +865,12 @@ def main(argv: list[str] | None = None) -> int:
         return 1
     sid, path = resolve(raw)
     cfg = None
+    budgets: list[dict] = []
     try:
         if GATES.is_file():
-            cfg = parse_budget(GATES.read_text(encoding="utf-8"))
+            gates_raw = GATES.read_text(encoding="utf-8")
+            cfg = parse_budget(gates_raw)
+            budgets = parse_read_budgets(gates_raw)
     except BudgetError as exc:
         print(f"ОШИБКА КОНФИГУРАЦИИ {GATES}: {exc}", file=sys.stderr)
         return 1
@@ -567,11 +879,13 @@ def main(argv: list[str] | None = None) -> int:
         print("Это состояние прогона, а не вердикт и не поломка инструмента (ADR-102 Д5, "
               "ADR-007 Д1): записи в дереве оно не заводит и порогов не касается.")
         return 0
-    actors = [measure("coordinator", path, args.cold_pause)]
+    managed = tuple(str(e.get("path", "")) for e in budgets)
+    actors = [measure("coordinator", path, args.cold_pause, managed)]
     sub = path.parent / path.stem / "subagents"
     if sub.is_dir():
-        actors += [measure(f.stem, f, args.cold_pause) for f in sorted(sub.glob("*.jsonl"))]
-    lines = report(actors, sid, args.cold_pause)
+        actors += [measure(f.stem, f, args.cold_pause, managed)
+                   for f in sorted(sub.glob("*.jsonl"))]
+    lines = report(actors, sid, args.cold_pause) + managed_lines(actors, budgets)
     rc = 0
     if cfg is None:
         lines.append("бюджет цены сессии не объявлен: ключа `sessionCostBudget` в "

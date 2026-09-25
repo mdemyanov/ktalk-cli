@@ -585,6 +585,28 @@ def _lesson_backlog_resolves(carrier: str, repo_root: Path) -> bool:
     return False
 
 
+def _lesson_blocked_by_issue(rec: dict, destiny: str, repo_root: Path) -> str | None:
+    """Седьмая ветка (FR-4, ADR-115 Д3), симметричная И5. `blocked-by` -- ключ формы
+    `dev-task`, объявляемый явно (`{ceiling, path}`), а не выводимый грепом по `note` (урок
+    2026-09-03: шапка реестра однажды дала 24 записи вместо 23 -- свободный текст считает
+    объяснение, не факт). Граница §4: строка `dev-task` БЕЗ ключа `blocked-by` -- не нарушение,
+    правило судит форму объявления, а не полноту триажа."""
+    blocked_by = rec.get("blocked-by")
+    if blocked_by is None:
+        return None
+    if destiny != "dev-task":
+        return f"`blocked-by` присутствует при destiny={destiny!r} -- ключ не той судьбы"
+    if not isinstance(blocked_by, dict):
+        return "`blocked-by` задан не отображением меток {ceiling, path}"
+    ceiling = blocked_by.get("ceiling")
+    path = blocked_by.get("path")
+    if not ceiling or not path:
+        return "`blocked-by` объявлен, но `ceiling`/`path` неполны (пустое значение -- отказ)"
+    if not (repo_root / path).is_file():
+        return f"`blocked-by.path` = {path!r} не существует в дереве"
+    return None
+
+
 def check_lesson_destiny(registry_path: Path, repo_root: Path) -> list[Issue]:
     """C20-форма (ADR-088 Д4): сверка `.nauta-lesson-destiny.yaml` с живой таблицей журнала и
     файлами `content/lessons-archive/*.md`, пять инвариантов §3 ADR-088-spec + шестая ветка
@@ -649,6 +671,9 @@ def check_lesson_destiny(registry_path: Path, repo_root: Path) -> list[Issue]:
         if destiny == "backlog-candidate" and not _lesson_backlog_resolves(
                 rec.get("carrier"), repo_root):  # И5
             issues.append(issue("кандидат бэклога без провенанса исходной строки", rec))
+        blocked_by_msg = _lesson_blocked_by_issue(rec, destiny, repo_root)  # седьмая ветка (FR-4)
+        if blocked_by_msg is not None:
+            issues.append(issue(blocked_by_msg, rec))
     for sha in live.keys() - seen:  # И1
         issues.append(issue("живая строка без записи исхода", sha))
     return issues

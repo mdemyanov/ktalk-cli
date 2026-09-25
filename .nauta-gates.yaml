@@ -55,6 +55,21 @@ promptLayerSizeBudget:
 # Снимается расщеплением класса, не поднятием потолка (ADR-032 Д7, ADR-018 Д5).
 # Путь repo-root-relative, "/"-separated, без ведущего "./".
 sizeBudgetGrandfathered:
+  - path: scripts/measure-session-cost.py
+    ceiling: 913
+    # payload nauta 0.39.0 (/nauta:sync-scripts): делить нельзя — перезаписывается синком
+  - path: scripts/check-ratchet.py
+    ceiling: 630
+    # payload nauta 0.39.0 (/nauta:sync-scripts): делить нельзя — перезаписывается синком
+  - path: scripts/check-content-actuality.py
+    ceiling: 351
+    # payload nauta 0.39.0 (/nauta:sync-scripts): делить нельзя — перезаписывается синком
+  - path: scripts/check-branch-discipline.py
+    ceiling: 374
+    # payload nauta 0.39.0 (/nauta:sync-scripts): делить нельзя — перезаписывается синком
+  - path: scripts/_validate_common.py
+    ceiling: 679
+    # payload nauta 0.39.0 (/nauta:sync-scripts): делить нельзя — перезаписывается синком
   - path: src/ktalk_cli/registry.py
     ceiling: 562
 
@@ -73,6 +88,6 @@ sizeBudgetGrandfathered:
   # и приехал новый нарушитель check-status-drift.py (511 строк, decl=155). Потолки
   # обновлены под факт новой версии — ровно та операция, что описана абзацем выше.
   - path: scripts/validate-content.py
-    ceiling: 1674
+    ceiling: 1778
   - path: scripts/check-status-drift.py
     ceiling: 511

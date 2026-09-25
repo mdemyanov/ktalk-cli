@@ -833,6 +833,250 @@ run_secret_scan_tree_gate() {
   fi
 }
 
+# ---------------------------------------------------------------------------
+# infra-identifiers (issue #24, DEV-466) — ступень РЯДОМ с secret-scan-tree, не внутри неё:
+# gitleaks ловит секреты по сигнатуре, а IP-литерал/hostname тестового стенда секретом не
+# является и вне области gitleaks по построению (прецедент issue #24: hostname прожил в пяти
+# файлах опубликованной ветки, IP прошёл бы без ручной проверки ревьюера — оба класса нашла
+# только пара глаз человека на гейте publish).
+#
+# Реализация — бэш-функция + ОДНОФАЙЛОВЫЙ embedded-python (heredoc, `uv run -`, тот же приём,
+# что `run_link_integrity_delivery_gate` ниже), НЕ отдельный scripts/*.py и НЕ
+# run_gate_if_declared: ступень обязана исполняться у ПОТРЕБИТЕЛЯ (в отличие от
+# link-integrity-delivery, у неё нет `[[ "$ORIGIN" -eq 1 ]] || return 0`), а payload
+# `bin/deliver.sh` копирует только явно перечисленные PAYLOAD_FILES — новый файл вне этого
+# перечня потребителю не приехал бы вовсе. `check.sh` целиком уже входит в PAYLOAD_FILES
+# (ADR-030 Д2/Д6), поэтому код внутри него доставляется без правки bin/deliver.sh. Питон
+# внутри heredoc — ради `ipaddress` (валидация IPv4/IPv6, включая диапазоны/компрессию) и
+# `re`, которые бэш/awk воспроизвели бы менее надёжно; сторонних зависимостей (PyYAML) НЕТ
+# сознательно — `pyproject.toml`/`uv.lock` не доставляются потребителю (ADR-103 Decision),
+# и heredoc, требующий стороннего пакета, упал бы там, где `uv run -` резолвит окружение без
+# доступного `pyproject.toml`. Ключ `infraIdentifiers` разбирается собственным построчным
+# мини-парсером (тот же приём, что уже несёт bash-`awk` секции `secretScan`/`hooksPath` этого
+# файла), не `yaml.safe_load`.
+#
+# Тихий skip БЕЗ КЛЮЧА (issue #24, симметрично тому, как `sizeBudgets` не производит строки
+# для необъявленного типа) — grep ниже решает ДО спуска в python: ключ верхнего уровня не
+# найден → `return 0` без единой строки вывода и БЕЗ запуска процесса `uv run` вовсе (дёшево
+# для потребителя без тестового стенда). Ключ найден, но тело блока пусто (`infraIdentifiers:`
+# без единого под-ключа) — тот же тихий исход, решаемый уже внутри python (см. ниже).
+#
+# Область скана — РАБОЧЕЕ ДЕРЕВО (`git ls-files` + неигнорируемый untracked, тот же принцип
+# популяции, что байт-счётчик `secret-scan-tree` выше), НЕ история: находка, уже когда-то
+# опубликованная прежним коммитом, не даёт амнистии повторному вхождению на текущем дереве
+# (issue #24, «прежняя публикация не амнистирует») — гейт судит по ТЕКУЩЕМУ состоянию дерева
+# и `git log`/`git blame` не читает никогда.
+run_infra_identifiers_gate() {
+  local gates="$REPO_ROOT/.nauta-gates.yaml"
+  [[ -f "$gates" ]] || return 0
+  grep -qE '^infraIdentifiers:[ \t]*(#.*)?$' "$gates" || return 0
+
+  local rc=0
+  PYTHONUNBUFFERED=1 uv run - "$REPO_ROOT" "$gates" <<'PYEOF' || rc=$?
+import ipaddress
+import re
+import subprocess
+import sys
+from pathlib import Path
+
+SECTION = "infra-identifiers"
+REPO_ROOT = Path(sys.argv[1]).resolve()
+GATES = Path(sys.argv[2]).resolve()
+
+raw = GATES.read_text(encoding="utf-8")
+
+
+def _extract_block(text: str, key: str) -> list[str]:
+    """Тело блока `key:` -- строки СТРОГО с отступом до первой строки без отступа (тот же
+    приём, что bash-awk секции secretScan/hooksPath: заголовок без отступа обрывает блок)."""
+    lines = text.split("\n")
+    body: list[str] = []
+    in_block = False
+    for ln in lines:
+        if not in_block:
+            if re.match(rf'^{re.escape(key)}:[ \t]*(#.*)?$', ln):
+                in_block = True
+            continue
+        if ln and ln[0] not in (" ", "\t"):
+            break
+        body.append(ln)
+    return body
+
+
+def _scalar(body: list[str], key: str) -> str | None:
+    for ln in body:
+        m = re.match(rf'^[ \t]+{re.escape(key)}:[ \t]*(.*)$', ln)
+        if m:
+            v = re.sub(r'[ \t]*#.*$', '', m.group(1)).strip()
+            return v.strip('"\'')
+    return None
+
+
+def _list_value(body: list[str], key: str) -> list[str]:
+    for i, ln in enumerate(body):
+        m = re.match(rf'^[ \t]+{re.escape(key)}:[ \t]*(.*)$', ln)
+        if not m:
+            continue
+        rest = re.sub(r'[ \t]*#.*$', '', m.group(1)).strip()
+        if rest.startswith('['):
+            inner = rest.strip('[]')
+            return [x.strip().strip('"\'') for x in inner.split(',') if x.strip()]
+        if rest:
+            return [rest.strip('"\'')]
+        items: list[str] = []
+        key_indent = len(ln) - len(ln.lstrip())
+        for nxt in body[i + 1:]:
+            if not nxt.strip():
+                continue
+            if (len(nxt) - len(nxt.lstrip())) <= key_indent:
+                break
+            s = nxt.strip()
+            if s.startswith('- '):
+                items.append(s[2:].strip().strip('"\''))
+        return items
+    return []
+
+
+body = _extract_block(raw, "infraIdentifiers")
+
+# Пустой блок -- ТИХИЙ skip (issue #24): ни одной непустой строки под заголовком.
+if not any(ln.strip() for ln in body):
+    sys.exit(0)
+
+enabled_raw = _scalar(body, "enabled")
+if enabled_raw is None:
+    enabled = True
+elif enabled_raw == "true":
+    enabled = True
+elif enabled_raw == "false":
+    enabled = False
+else:
+    print(f"▶ {SECTION}")
+    print(f"  ✗ {SECTION} FAILED", file=sys.stderr)
+    print(f"  ERROR: infraIdentifiers.enabled в .nauta-gates.yaml задан значением "
+          f"'{enabled_raw}' — признаются ровно 'true' и 'false' (симметрия с "
+          f"secretScan.enabled, ADR-072 Д6).", file=sys.stderr)
+    sys.exit(1)
+
+print(f"▶ {SECTION}")
+if not enabled:
+    print(f"  [INFO] {SECTION} выключен (.nauta-gates.yaml infraIdentifiers.enabled: false) — "
+          f"проверка не выполняется, exit-код не меняется.")
+    sys.exit(0)
+
+probe = subprocess.run(
+    ["git", "-C", str(REPO_ROOT), "rev-parse", "--is-inside-work-tree"],
+    capture_output=True, text=True,
+)
+if probe.returncode != 0:
+    print(f"  OK: не git-репозиторий — предмета проверки нет (структурно, симметрично "
+          f"check-hooks-path.sh).")
+    sys.exit(0)
+
+deny_hosts = [h for h in _list_value(body, "denyHosts") if h]
+allow_ips_raw = [a for a in _list_value(body, "allowIPs") if a]
+
+DEFAULT_ALLOW = [
+    "0.0.0.0/32", "127.0.0.0/8", "::1/128",
+    "192.0.2.0/24", "198.51.100.0/24", "203.0.113.0/24", "2001:db8::/32",
+]
+allow_networks = []
+for lit in DEFAULT_ALLOW + allow_ips_raw:
+    try:
+        allow_networks.append(ipaddress.ip_network(lit, strict=False))
+    except ValueError:
+        pass  # запись allowIPs нечитаема -- игнорируется как несуществующая, не фатально
+
+_IPV4_CAND = re.compile(r'\b\d{1,3}(?:\.\d{1,3}){3}\b')
+_IPV6_CAND = re.compile(r'\b(?:[0-9A-Fa-f]{0,4}:){2,7}[0-9A-Fa-f]{0,4}\b')
+_WORD_CHAR = re.compile(r'[0-9A-Za-z_]')
+
+
+def _ip_hits(line: str):
+    """Замер на реальном дереве (смоук DEV-466, не входит в замки) вскрыл два класса шума,
+    оба снимаются здесь конструкцией, а не проектным allowIPs (issue #24 отводит allowlist
+    ПОД проектно-зависимые случаи, не под структурный шум формата):
+      1. "::" без единого hex-символа — валидный IPv6 (unspecified address) по `ipaddress`,
+         но не несёт ни бита адресной информации; исключается literal'ом, не диапазоном
+         (диапазон `::/0` разрешил бы вообще все IPv6).
+      2. `path/to/test.py::test_name` (node-id прогона сьюты) и любой `<слово>::<слово>` —
+         разделитель, не адрес; кандидат, приклеенный к предшествующему word-символу без
+         разделителя, отбрасывается (реальный литерал в прозе отделён пробелом/пунктуацией)."""
+    hits = []
+    for pat, cat in ((_IPV4_CAND, "ipv4"), (_IPV6_CAND, "ipv6")):
+        for m in pat.finditer(line):
+            literal = m.group(0)
+            if cat == "ipv6" and literal.strip(":") == "":
+                continue  # "::"/"":" -- unspecified address, ноль информации
+            start = m.start()
+            if start > 0 and _WORD_CHAR.match(line[start - 1]):
+                continue  # приклеен к предыдущему токену -- разделитель, не адрес
+            try:
+                addr = ipaddress.ip_address(literal)
+            except ValueError:
+                continue
+            if not any(addr in net for net in allow_networks):
+                hits.append((cat, literal))
+    return hits
+
+
+def _git_ls(*args: str) -> list[str]:
+    r = subprocess.run(
+        ["git", "-C", str(REPO_ROOT), "ls-files", *args], capture_output=True, text=True,
+    )
+    return [ln for ln in r.stdout.split("\n") if ln]
+
+
+files = sorted(set(_git_ls() + _git_ls("--others", "--exclude-standard")))
+
+# .nauta-gates.yaml исключён из скана СОЗНАТЕЛЬНО: он ОБЯЗАН нести денилист буквально
+# (denyHosts/allowIPs) — без исключения объявление своего собственного запрета всегда
+# краснело бы на строке, которая его и объявляет (тот же класс, что allowlist-паттерны
+# .gitleaks-scope.toml исключены из скана gitleaks им же).
+GATES_REL = None
+try:
+    GATES_REL = str(GATES.relative_to(REPO_ROOT))
+except ValueError:
+    pass
+
+findings = []
+for rel in files:
+    if rel == GATES_REL:
+        continue
+    p = REPO_ROOT / rel
+    try:
+        text = p.read_text(encoding="utf-8")
+    except (UnicodeDecodeError, OSError, IsADirectoryError):
+        continue
+    for lineno, line in enumerate(text.split("\n"), start=1):
+        for host in deny_hosts:
+            if host in line:
+                findings.append((rel, lineno, "denyHost", host))
+        for cat, lit in _ip_hits(line):
+            findings.append((rel, lineno, cat, lit))
+
+if findings:
+    for rel, lineno, cat, lit in findings:
+        print(
+            f'  ERROR: {rel}:{lineno}: {cat} "{lit}" — инфраструктурный идентификатор в '
+            f"рабочем дереве (issue #24: секретом не является, gitleaks его не ловит; "
+            f"прежняя публикация не амнистирует повторное вхождение).",
+            file=sys.stderr,
+        )
+    print(f"  ✗ {SECTION} FAILED", file=sys.stderr)
+    sys.exit(1)
+
+print(
+    f"  ✓ {SECTION} (файлов: {len(files)}, denyHosts: {len(deny_hosts)}, "
+    f"allowIPs доп.: {len(allow_ips_raw)})"
+)
+sys.exit(0)
+PYEOF
+  if [[ "$rc" -ne 0 ]]; then
+    failed=1
+  fi
+}
+
 
 # ---------------------------------------------------------------------------
 # delivery-composition (ADR-073 Д2/Д3, спутник §2/§3) — сторож ДОПОЛНЕНИЯ состава поставки.
@@ -1364,6 +1608,12 @@ if [[ "$MODE" != "--delivery-composition-only" ]]; then
   run_secret_scan_tree_gate
 fi
 
+# infra-identifiers НЕ исполняется в --secret-scan-only (§4.3 ADR-073: тот режим — РОВНО один
+# гейт, secret-scan-tree, и ничего больше, замер §4.3 — четыре красных из пяти без предмета).
+if [[ "$MODE" != "--delivery-composition-only" && "$MODE" != "--secret-scan-only" ]]; then
+  run_infra_identifiers_gate
+fi
+
 # §4.3 спутника ADR-073: режим релиза исполняет РОВНО один гейт и ничего больше — на
 # отфильтрованном дереве у остальных предмета нет (замер §4.3: четыре красных из пяти).
 # Выход идёт через тот же _finish, что и полный прогон: второго решателя exit-кода нет.
@@ -1472,6 +1722,132 @@ run_roster_declaration_gate() {
 }
 
 run_roster_declaration_gate
+
+# ---------------------------------------------------------------------------
+# payload-callers (ADR-111 Д1/Д2/Д4, спутник §4) — сторож ДОПОЛНЕНИЯ белого списка состава.
+# Правило одно: каждая позиция перечня состава принадлежит либо ростеру выше, либо записи
+# `# CALLER: <позиция> — <метка>` в bin/deliver.sh; третьего не дано. Форма — прецедент
+# roster-declaration соседней функцией, и это не симметрия ради симметрии: обратный перекос
+# (имя ростера вне поставки) закрыт ею, встречный (позиция без названного вызывающего) — нет.
+#
+# Что этот сторож НЕ делает (спутник §4, рубрика «Не делает»): он не перепроверяет, что
+# названный вызывающий физически существует в дереве. Эта половина живёт в
+# tests/test_payload_caller_provenance.py, где есть прибор с тремя границами (раннер ПЕРЕД
+# путём; `tests/` не читается; печатаемая строка не есть вызов) и укоренением цепочки. Порознь
+# оба слепы: сторож пропустит запись, чей вызывающий умер; тест не увидит позицию, о которой
+# записи нет вовсе. Цена ступени здесь — два чтения файла, и она названа в решении условием.
+#
+# Половина ORIGIN=1 — по тому же основанию, что у delivery-composition и roster-declaration
+# (§2.3 ADR-073): у потребителя предмета нет вовсе, bin/deliver.sh ему не едет. Ступень —
+# --fast, довод ADR-073 Д3 дословно: «нарушение вносится коммитом в stable… сторож не на пути
+# нарушения — не сторож». Р22 не переоткрывается: предмет ступени — ДВА ФАЙЛА, а не состояние
+# корпуса, и перенос корпусных проверок в --fast (остановленный DEV-111, строки 11-12) здесь
+# не предлагается.
+CALLER_LABELS=$'ростер check.sh\nглагол промт-слоя\nвызов живой позиции\nимпорт живой позиции\nисполнитель платформы\nинструкция потребителю\nвызывающего нет'
+
+run_payload_callers_gate() {
+  [[ "$ORIGIN" -eq 1 ]] || return 0
+
+  echo "▶ payload-callers"
+
+  # Собственный флаг исхода: `failed` мог быть поднят соседом, и `✗ payload-callers FAILED`
+  # тогда назвал бы чужой отказ своим (ADR-042 Д3).
+  local pc_failed=0
+  # Тот же якорь-из-кусков, что у соседа: заголовок цикла сьют, написанный целиком, стал бы
+  # ПЕРВЫМ его вхождением в файл и сдвинул бы оба прибора ростера с 15 имён до 10.
+  local loop_anchor="for suite"
+  local roster positions rec_lines
+  roster="$( { grep -oE '(run_gate_if_declared|run_gate_sh_if_declared|run_suite_if_declared) "[a-z-]+"' "$CHECK_SELF" \
+                 | grep -oE '"[a-z-]+"' | tr -d '"' || true
+               sed -n "/${loop_anchor} in/,/done/p" "$CHECK_SELF" | grep -oE 'test-[a-z-]+' || true; } | sort -u)"
+  positions="$(sed -n '/^PAYLOAD_FILES=(/,/^)/p' "$ORIGIN_INSTALLER" \
+                 | grep -oE '"[^"]+"' | tr -d '"' || true)"
+  rec_lines="$(grep -E '^# CALLER: ' "$ORIGIN_INSTALLER" || true)"
+
+  local pos_n rec_n dead_n
+  pos_n="$(printf '%s\n' "$positions" | grep -c . || true)"
+  rec_n="$(printf '%s\n' "$rec_lines" | grep -c . || true)"
+  dead_n="$(printf '%s\n' "$rec_lines" | grep -c -- ' — вызывающего нет$' || true)"
+
+  # Три перечня сводятся в строки-с-обрамлением и дальше ищутся ЧИСТО СРЕДСТВАМИ bash: замер
+  # DEV-469 на этом дереве дал 336 мс у редакции с `grep` на каждую из 26 позиций (52 форка) —
+  # больше цены соседа `--delivery-composition-only` (304 мс), то есть условие спутника §8 п. 3
+  # («прирост больше цены соседа — остановка») срабатывало на самой реализации, а не на решении.
+  local roster_all rec_all labels_all pos_all
+  roster_all=$'\n'"$roster"$'\n'
+  rec_all=$'\n'"$rec_lines"$'\n'
+  labels_all=$'\n'"$CALLER_LABELS"$'\n'
+  pos_all=$'\n'"$positions"$'\n'
+
+  local pos base rec label tail in_roster has_rec
+  while IFS= read -r pos; do
+    [[ -n "$pos" ]] || continue
+    base="${pos##*/}"
+    base="${base%.*}"
+    in_roster=0
+    [[ "$roster_all" == *$'\n'"$base"$'\n'* ]] && in_roster=1
+    has_rec=0
+    label=""
+    rec=""
+    if [[ "$rec_all" == *$'\n'"# CALLER: $pos — "* ]]; then
+      has_rec=1
+      tail="${rec_all#*$'\n'"# CALLER: $pos — "}"
+      # КРАТЧАЙШЕЕ совпадение: метка, сама несущая тире, иначе потеряла бы начало.
+      label="${tail%%$'\n'*}"
+      rec="# CALLER: $pos — $label"
+    fi
+
+    if [[ "$in_roster" -eq 1 && "$has_rec" -eq 1 ]]; then
+      echo "  ERROR: \"$pos\" несёт и имя ростера, и запись # CALLER: — это два источника" >&2
+      echo "  правды об одной позиции, а не двойная страховка (ADR-111-spec §3). Имя ростера" >&2
+      echo "  уже стережёт roster-declaration выше. Почини: сними строку" >&2
+      echo "  \"# CALLER: $pos — $label\" из bin/deliver.sh." >&2
+      pc_failed=1
+    elif [[ "$in_roster" -eq 0 && "$has_rec" -eq 0 ]]; then
+      echo "  ERROR: \"$pos\" доставляется, но вызывающий у неё не назван — имени в ростере" >&2
+      echo "  scripts/check.sh нет, записи # CALLER: в bin/deliver.sh нет (ADR-111 Д2:" >&2
+      echo "  позиция входит в состав тогда и только тогда, когда у неё НАЗВАН вызывающий)." >&2
+      echo "  Почини: назови вызывающего строкой \"# CALLER: $pos — <метка>\" рядом с" >&2
+      echo "  перечнем — метки ниже; либо, если вызывающего нет и это установлено замером," >&2
+      echo "  поставь метку \"вызывающего нет\", и снятие позиции решит владелец (ADR-111 Д5)." >&2
+      pc_failed=1
+    fi
+  done <<< "$positions"
+
+  # Метка вне закрытого набора — отказ. Проверяются ВСЕ записи, а не только встреченные
+  # обходом перечня: запись с опечаткой в пути иначе не прозвучала бы нигде (тот же довод,
+  # что у соседа строкой 1706).
+  local rec_label rec_path
+  while IFS= read -r rec; do
+    [[ -n "$rec" ]] || continue
+    rec_label="${rec#*" — "}"
+    rec_path="${rec#'# CALLER: '}"
+    rec_path="${rec_path%%' — '*}"
+    if [[ "$labels_all" != *$'\n'"$rec_label"$'\n'* ]]; then
+      echo "  ERROR: метка вызывающего вне закрытого набора ADR-111-spec §3:" >&2
+      echo "  \"$rec_label\" (строка: \"$rec\"). Метка — не проза: её читает этот сторож." >&2
+      echo "  Допустимы ровно семь: ростер check.sh | глагол промт-слоя | вызов живой" >&2
+      echo "  позиции | импорт живой позиции | исполнитель платформы | инструкция" >&2
+      echo "  потребителю | вызывающего нет." >&2
+      pc_failed=1
+    fi
+    if [[ "$pos_all" != *$'\n'"$rec_path"$'\n'* ]]; then
+      echo "  ERROR: запись # CALLER: адресует \"$rec_path\" — такой позиции в перечне" >&2
+      echo "  состава (bin/deliver.sh) нет. Это опечатка в пути либо запись, пережившая" >&2
+      echo "  снятие позиции. Почини: выправи путь или сними строку \"$rec\"." >&2
+      pc_failed=1
+    fi
+  done <<< "$rec_lines"
+
+  if [[ "$pc_failed" -eq 0 ]]; then
+    echo "  ✓ payload-callers (${pos_n} позиций, ${rec_n} записей, ${dead_n} из них «вызывающего нет»)"
+  else
+    echo "  ✗ payload-callers FAILED" >&2
+    failed=1
+  fi
+}
+
+run_payload_callers_gate
 
 # Два безусловных вызова (§3 ADR-037-spec: "исключений в правиле нет") — идут через ТУ ЖЕ
 # функцию, что и остальной перечень: в реальном payload'е они всегда заявлены и присутствуют,
@@ -1597,6 +1973,23 @@ if [[ "$MODE" == "--full" ]]; then
 # NOT-DELIVERED: check-onboarding-staleness — предмет — репозиторий nauta
   run_gate_if_declared "check-onboarding-staleness"
 
+  # check-ratchet (ADR-106 Д6/Д7, спутник §3/§4) — храповик ВОЛНЫ: ряд «волна → величина», чей
+  # порог есть ПРОШЛОЕ измерение ряда, а не рукописная константа. Живёт в --full, не в --fast,
+  # по тому же основанию, что три соседа выше: предмет — агрегат ДЕРЕВА на закрытии волны, а не
+  # отдельный коммит; в --fast он бил бы по каждому шагу TDD внутри волны.
+  #
+  # Второй аргумент — перечень МЯГКИХ кодов, и он ровно один: `3` (нарушение ряда). Дословное
+  # основание — ADR-102 Д2: «мягким на вызове объявляется ТОЛЬКО 3 — превышение есть измерение,
+  # а не провал прогона». Коды 1 (НЕ СМОГ ПРОВЕРИТЬ) и 2 (конфигурация) жёстки здесь и на втором
+  # зовущем. У ВТОРОГО зовущего — предусловия `close_route` в commands/pm.md — мягких кодов нет
+  # вовсе: там ухудшение уже необратимо, и момент истины принадлежит ему (ADR-106 Д6, AC-010).
+  #
+  # Объявления невхождения `# NOT-DELIVERED:` здесь НЕТ намеренно, и это проверяемое решение,
+  # а не пропуск: позиция доставляется (ADR-106 Д7 — три условия ADR-085 Д1 проверены по
+  # отдельности, констант nauta в приборе нет, набор метрик читается из носителя). Появление
+  # имени в ростере без записи в `PAYLOAD_FILES` ловит сторож roster-declaration выше.
+  run_gate_if_declared "check-ratchet" "3"
+
   # id-check (ADR-038 Д3/Д8, ADR-038-spec §4.3/§5; решение владельца Р22, roadmap 2026-08-18)
   # — коллизии, невозврат отменённого номера, расхождение реестра .nauta-ids.yaml с корпусом.
   # Живёт в --full, не в --fast, по тексту Р22 дословно: профиль назван решением. Обоснование
@@ -1711,6 +2104,27 @@ if [[ "$MODE" == "--full" ]]; then
   # ~1456) как противоречие «доставляется и объявлено недоставляемым одновременно» и красило
   # бы прогон само по себе.
   run_gate_if_declared "check-status-drift"
+
+  # wave-brief (ADR-108 Д6/Д7, спутник §4/§7; DEV-461) — сторож непокрытых упоминаний: блок
+  # источника, называющий метку волны и НЕ объявивший принадлежности, выпадает из выдержки
+  # молча. Прибор зовётся БЕЗ аргументов (ADR-037-spec §3) и в этой форме собирает не
+  # выдержку, а только перечень кандидатов по всем меткам сразу. Второго читателя формата
+  # плана не заводится (ADR-108 Д1): сторож живёт в том же приборе, режимом.
+  #
+  # Мягким объявлен РОВНО код 3 — «ИЗМЕРИЛ непокрытые» (четвёрка ADR-102 Д2), и мягкость
+  # живёт ЗДЕСЬ, на вызове, а не внутри прибора: прибор несёт честный код, ростер решает,
+  # блокирует ли исход. Основание мягкости названо числом: разметка источника — работа его
+  # автора, а не Dev (§13 спутника), и на неразмеченном источнике перечень непуст по
+  # построению (замер DEV-461: непусты все семь меток). Коды 1 («источник не прочитан») и 2
+  # (использование) остаются ЖЁСТКИМИ — иначе мягкость заглушила бы сторожа собственного
+  # входа. Ужесточение однотокенное и видимое: снять "3" со строки ниже; условие названо —
+  # источник размечен целиком, и перечень кандидатов пуст.
+  #
+  # Предмет — план выпуска 1.0.0 ЭТОГО репозитория: у потребителя его нет, а `DEFAULT_PLAN`
+  # прибора есть литеральный путь дерева-источника. Дерево-потребитель получит объявленное
+  # молчание (INFO-NOT-DELIVERED, ADR-037 §3), exit-код не изменится.
+# NOT-DELIVERED: wave-brief — предмет — репозиторий nauta
+  run_gate_if_declared "wave-brief" "3"
 
   # check-content-classification (Ruling C задачи 8/S7-DEV-003, ADR-033 Д2) — вызов НЕ
   # восстанавливается, это не забытый файл. Гейт требует `.publishignore`; модель «рабочая

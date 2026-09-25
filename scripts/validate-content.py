@@ -29,6 +29,7 @@ check.sh).
 from __future__ import annotations
 
 import argparse
+import fnmatch
 import re
 import subprocess
 import sys
@@ -269,14 +270,28 @@ def check_bloat(content_dir: Path, threshold: int = 40) -> list[Issue]:
 
 # ===== C9/C10: ссылочная целостность (ADR-014, spec §1-§2) ==========================
 
+# Текст markdown-ссылки может нести ОДИН уровень вложенных `[...]` — класс `[INFO]`,
+# `` `[4/4]` `` (ADR-114 §12, спутник ADR-114-spec §1/§4): живой прецедент — 4 из 28 строк
+# витрины реализации (`content/60-implementation/_index.md`), и это 4 из 5 самых тяжёлых
+# строк файла. Прежний `[^\]\n]*` слеп на такой текст: несбалансированный `]` внутри текста
+# обрывает матч раньше `](`, и строка целиком выпадает из разбора (ADR-114 Д3, DEV-473).
+# Один уровень вложенности — не производная глубина: глубже не нужно ни одному живому
+# случаю (§1 спутника — только `[INFO]`/`[4/4]`), а рекурсивный класс плодит catastrophic
+# backtracking без встречной пользы. Общая для #1/#2 (ниже) и `_BULLET_REGISTRATION_RE`
+# (C17) — одно определение, не два независимо дрейфующих регекса нужного класса.
+_LINK_TEXT_RE = r'(?:[^\[\]\n]|\[[^\[\]\n]*\])*'
+
 # Паттерн-таблица §1 — данные, не управляющая логика (новый Gramax-тег = новая строка).
 # kind: "path" — резолв относительно source.parent; "snippet_id" — резолв в
 # <content_dir>/.gramax/snippets/<raw_target>.md (спец-случай, §2 шаг7).
 _LINK_PATTERNS: list[tuple[str, re.Pattern]] = [
     # #1/#2: markdown link/image. Классы отрицают \n намеренно: без этого на
     # несбалансированной скобке (markdown-таблица, пример кода) матч убегает через
-    # несколько строк и подставляет мусор в сообщение об ошибке.
-    ("path", re.compile(r'!?\[[^\]\n]*\]\(([^)\n]+)\)')),      # #1/#2: markdown link/image
+    # несколько строк и подставляет мусор в сообщение об ошибке. Текст — `_LINK_TEXT_RE`
+    # (один уровень вложенных `[...]`, см. выше); группа захвата — по-прежнему ТОЛЬКО
+    # target (группа 1): `_collect_references` читает `m.group(1)` единообразно для ВСЕХ
+    # паттернов таблицы, текст ссылки здесь намеренно не в отдельной группе.
+    ("path", re.compile(rf'!?\[{_LINK_TEXT_RE}\]\(([^)\n]+)\)')),  # #1/#2: markdown link/image
     ("path", re.compile(r'<mermaid\s+[^>]*?path="([^"]+)"')),   # #3
     ("path", re.compile(r'<image\s+[^>]*?src="([^"]+)"')),      # #4
     ("path", re.compile(r'<openapi\s+[^>]*?src="([^"]+)"')),    # #5
@@ -447,28 +462,59 @@ def _index_link_targets(index_path: Path) -> set[Path]:
 # inline-упоминания внутри чужого пункта (AC-7/AC-12/AC-13): у настоящей записи регистрации
 # ссылка — единственное и первое содержимое bullet-а; у inline-упоминания перед ссылкой
 # стоит текст ("ADR-015: ... перенесено в [ADR-034](...)") — маркер+пробел, затем НЕ "[".
-_BULLET_REGISTRATION_RE = re.compile(r'^\s*[-*]\s+!?\[[^\]\n]*\]\(([^)\n]+)\)')
+# Текст ссылки — отдельная группа (не только target): Д3 ADR-114 сравнивает его дословно с
+# заголовком цели (см. `_target_heading` и второй исход C17 ниже) — `_LINK_TEXT_RE`, тот же
+# класс, что и #1/#2 `_LINK_PATTERNS`.
+_BULLET_REGISTRATION_RE = re.compile(rf'^\s*[-*]\s+!?\[({_LINK_TEXT_RE})\]\(([^)\n]+)\)')
 
 
-def _bullet_registration_entries(index_path: Path) -> list[tuple[Path, str]]:
+def _bullet_registration_entries(index_path: Path) -> list[tuple[Path, str, str]]:
     """Цели ссылок из bullet-записей регистрации одного `_index.md` (маска кода, как в C9/C10).
 
-    Возвращает и резолвнутый путь (для группировки одной цели под разными формами записи
-    не нужно — на живом дереве raw_target идентичен при повторе), и исходный raw_target
-    (для построения отображаемого — нерезолвленного — пути issue, тем же стилем, что
-    articles/registered ниже в check_index_registration).
+    Возвращает резолвнутый путь, исходный raw_target (для отображаемого — нерезолвленного —
+    пути issue, тем же стилем, что articles/registered ниже в check_index_registration) и
+    ДОСЛОВНЫЙ (немаскированный) текст ссылки — третий элемент, для Д3 ADR-114.
+
+    Маска кода (`_mask_code`) нужна только чтобы отличить настоящий bullet от примера
+    синтаксиса во fenced/inline-коде (как в C9/C10) — искать САМ bullet приходится в
+    масксированном тексте. Но текст ссылки, once found, читается из СЫРОЙ (немаскированной)
+    строки по тем же смещениям (`_mask_code` сохраняет длину и число строк дословно) —
+    иначе строка с бэктиками в тексте ссылки (живой прецедент — заголовки витрины несут
+    `` `код` `` через одну) маскировалась бы ДО сравнения с заголовком цели, который
+    читается сырым, и Д3 ложно расходился бы с самим собой на КАЖДОЙ такой строке.
     """
-    text = _mask_code(index_path.read_text(encoding="utf-8"))
-    entries: list[tuple[Path, str]] = []
-    for line in text.split("\n"):
+    raw_text = index_path.read_text(encoding="utf-8")
+    raw_lines = raw_text.split("\n")
+    masked_lines = _mask_code(raw_text).split("\n")
+    entries: list[tuple[Path, str, str]] = []
+    for idx, line in enumerate(masked_lines):
         m = _BULLET_REGISTRATION_RE.match(line)
         if not m:
             continue
-        target = m.group(1).split("#", 1)[0].strip("<>")
+        target = m.group(2).split("#", 1)[0].strip("<>")
         if not target or _EXTERNAL_RE.match(target):
             continue
-        entries.append((_resolve_link_target(index_path.parent, target), target))
+        link_text = raw_lines[idx][m.start(1):m.end(1)]
+        entries.append((_resolve_link_target(index_path.parent, target), target, link_text))
     return entries
+
+
+# Первая строка `# ` (H1, не `##`) статьи/раздела после frontmatter — форма строки
+# регистрации Д3 ADR-114: «дословный `# `-заголовок целевого файла». `(?m)` — построчный
+# поиск, `[ \t]+` отделяет `#` от `##` (у `##` следующий символ `#`, не пробел — не матчит).
+_H1_RE = re.compile(r'(?m)^#[ \t]+(.+?)[ \t]*$')
+
+
+def _target_heading(target: Path) -> str | None:
+    """Дословный `# `-заголовок целевой статьи/раздела (Д3 ADR-114) — для сравнения с
+    текстом ссылки регистрации. Читается СЫРЫМ (без `_mask_code`) — см. довод рядом с
+    `_bullet_registration_entries`. Нет файла или нет `# `-строки — None: сравнивать не с
+    чем, это предмет C1/C9, не второго исхода C17."""
+    if not target.is_file():
+        return None
+    body = _strip_frontmatter(target.read_text(encoding="utf-8"))
+    m = _H1_RE.search(body)
+    return m.group(1) if m else None
 
 
 def check_index_registration(content_dir: Path) -> list[Issue]:
@@ -495,6 +541,18 @@ def check_index_registration(content_dir: Path) -> list[Issue]:
       код-маска: настоящая запись — ссылка САМА как содержимое bullet-а
       (`_BULLET_REGISTRATION_RE`); inline-упоминание внутри чужого пункта/прозы в счётчик не
       попадает вовсе, потому что не матчит этот anchored-к-началу-строки паттерн.
+
+    **Второй именованный исход (Д3 ADR-114, DEV-473) — «пересказ»:** норма выше не
+    переоткрывается, к ней добавляется исход «регистрация пересказывает статью — текст
+    ссылки не совпадает с заголовком цели». Форма строки регистрации — дословный
+    `# `-заголовок целевого файла и ничего сверх (`_target_heading`); сравнение —
+    РАВЕНСТВО, не вхождение (мутация «заголовок входит в текст» пропустила бы пересказ,
+    внутри которого лежит заголовок, — спутник §4/QA-105 лок 5б). Область — ВЕСЬ каталог
+    (поправка владельца `gate-sa` 2026-09-15, ADR-114 §11 — «развилка решена в пользу всех
+    34 индексов», предыдущее предложение ограничить перечнем `readBudgets` отменено), а не
+    только записи из `readBudgets`: цикл ниже уже проходит по КАЖДОМУ `_index.md` каталога,
+    второй исход не заводит собственного фильтра. ADR-082 Д1 не ломается — строка
+    по-прежнему уезжает в архив волны вместе со статьёй, меняется только её содержимое.
     """
     issues = []
     for index_path in sorted(content_dir.rglob("_index.md")):
@@ -516,8 +574,10 @@ def check_index_registration(content_dir: Path) -> list[Issue]:
                              "регистрацией не является)"),
                 ))
 
+        entries = _bullet_registration_entries(index_path)
+
         by_resolved_target: dict[Path, list[str]] = {}
-        for resolved, raw in _bullet_registration_entries(index_path):
+        for resolved, raw, _text in entries:
             by_resolved_target.setdefault(resolved, []).append(raw)
         for resolved, raws in sorted(by_resolved_target.items()):
             if len(raws) > 1 and resolved.is_file():
@@ -528,6 +588,27 @@ def check_index_registration(content_dir: Path) -> list[Issue]:
                     message=(f"дублирующаяся регистрация — {display.name} зарегистрирован(а) "
                              f"{len(raws)} раза(-ами) отдельными bullet-записями в {index_path}, "
                              "оставьте одну запись"),
+                ))
+
+        # Второй исход C17 (Д3 ADR-114) — регистрация пересказывает статью. Разрешимая
+        # цель обязательна (heading is None молчит — предмет C1/C9); сравнение строгое
+        # РАВЕНСТВО (не containment, QA-105 лок 5б).
+        for resolved, raw, link_text in entries:
+            if not resolved.is_file():
+                continue
+            heading = _target_heading(resolved)
+            if heading is None:
+                continue
+            if link_text.strip() != heading.strip():
+                display = index_path.parent / raw
+                issues.append(Issue(
+                    level="error",
+                    path=str(display),
+                    message=(
+                        "регистрация пересказывает статью — текст ссылки не совпадает с "
+                        f"заголовком цели {resolved} (ожидался дословный «# {heading}»): "
+                        f"«{link_text.strip()}»"
+                    ),
                 ))
     return issues
 
@@ -1165,7 +1246,13 @@ def check_code_size_budget(repo_root: Path, gates: dict) -> list[Issue]:
     `if not threshold`": `declarationCountThreshold: 0` обязан срабатывать). Тот же анкер `decl_re`
     для S1 и S2 -- второй регэксп границ не заводится (ADR-063 Д1). Перечисление файлов --
     `git ls-files` (Д3 ADR-032), не `Path.rglob`. Отсутствие `codeSizeBudgets` в конфигурации --
-    легитимный тихий skip (симметрично C11)."""
+    легитимный тихий skip (симметрично C11). `exclude` (ADR-110 Д3, issue #30) -- список
+    глобов ПО ЗАПИСИ `(extension, kind)`, тот же приём git-pathspec-формы, что
+    `breakingChangeScope.exclude` (ADR-071 Д1/Д2); файл, чей `rel` матчит хотя бы один глоб
+    записи, снимается с этой записи ДО чтения тела и ДО счёта строк (не после счёта) -- для
+    него нет ни качественного, ни количественного признака, ни грандфазера, он вне предмета
+    C13 целиком, как если бы записи (extension, kind) не было вовсе (FR-006). Отсутствие ключа
+    -- тихий `exclude: []`, поведение не меняется."""
     entries = {
         (b["extension"], b["kind"]): b
         for b in (gates.get("codeSizeBudgets") or [])
@@ -1194,6 +1281,12 @@ def check_code_size_budget(repo_root: Path, gates: dict) -> list[Issue]:
         budget = entries.get((ext, kind))
         if budget is None:
             continue  # расширение/kind без записи -- не гейтится (FR-006, напр. .sh)
+        exclude = budget.get("exclude") or []
+        # ADR-110 Д3 (issue #30): перечисление, не пост-фактум -- порядок ставит exclude
+        # ПЕРЕД чтением тела/счётом строк и ПЕРЕД грандфазером (без этого висящая запись
+        # sizeBudgetGrandfathered на исключённом пути ошибочно выглядела бы ещё нужной).
+        if exclude and any(fnmatch.fnmatch(rel, pat) for pat in exclude):
+            continue  # путь под exclude этой записи -- вне предмета C13, как без записи
         path = repo_root / rel
         try:
             raw = path.read_text(encoding="utf-8")
@@ -1481,6 +1574,17 @@ def check_role_prompt_size_budget(repo_root: Path, gates: dict) -> list[Issue]:
                 f"ролевой промт НЕ засчитывается нулём строк (ADR-060, спутник §6)."))
             continue
         if lines <= threshold:
+            # FR-3 (ADR-115, NA-EPIC-58): файл ушёл под порог, а запись
+            # `sizeBudgetGrandfathered` осталась -- МАСКИРОВАННЫЙ отказ. Прежняя редакция
+            # уходила в `continue` ДО того, как вообще посмотреть в `grandfathered`, и
+            # протухшая запись жила бесконечно, ничем не отчитываясь. Уровень `warning`, не
+            # `error`: сама по себе протухшая запись ничего не ломает, она лжёт о состоянии.
+            stale = grandfathered.get(rel)
+            if stale is not None:
+                issues.append(Issue("warning", rel,
+                    f"грандфазер-запись осталась, хотя файл ушёл под порог: {lines} строк "
+                    f"<= T={threshold}, запись ceiling={stale} больше не нужна. Снимается "
+                    f"ТЕМ ЖЕ коммитом, который привёл файл под порог (FR-3, ADR-032 Д7)."))
             continue
         ceiling = grandfathered.get(rel)
         if ceiling is not None:
