@@ -82,7 +82,6 @@ def test_maj01_registry_free_command_does_not_trigger_host_config_discovery(
     (tmp_path / ".ktalk.toml").write_text("not valid toml [[[", encoding="utf-8")
     monkeypatch.delenv("CLAUDE_PROJECT_DIR", raising=False)
     monkeypatch.chdir(tmp_path)
-    monkeypatch.setenv("KTALK_SESSION_TOKEN", "test-token")
 
     from ktalk_cli.cli import main
 
