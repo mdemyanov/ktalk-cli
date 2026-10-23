@@ -33,6 +33,23 @@ JUNK = "junk from stale clipboard {json} 12345"  # форме токена не 
 TMP_SUFFIX = ".tmp"
 
 
+def _platform_axis(monkeypatch, name: str) -> None:
+    """Ось платформы для вердикта/совета: `os.name` плюс пришпиливание `Path` к
+    POSIX-классу. Диспетчер `Path.__new__` читает живой `os.name`, и без
+    пришпиливания nt-ось роняет тест на `NotImplementedError` stdlib при
+    конструировании пути раньше контракта (та же причина, что у `_native_windows`;
+    NFR-26: обе ветки исполняет POSIX-раннер)."""
+    monkeypatch.setattr(os, "name", name)
+    real_new = pathlib.Path.__new__
+
+    def _posix_new(cls, *args, **kwargs):
+        if cls is pathlib.Path:
+            cls = pathlib.PosixPath
+        return real_new(cls, *args, **kwargs)
+
+    monkeypatch.setattr(pathlib.Path, "__new__", _posix_new)
+
+
 def _native_windows(monkeypatch) -> None:
     """Ось «родная Windows» на POSIX-раннере: `os.name == "nt"` и атрибут
     `O_NOFOLLOW` снят — нативный Python на Windows этого атрибута не имеет.
@@ -212,7 +229,7 @@ def test_ac_fr50_3_written_token_resolves_as_credential_on_native_windows(
 
 
 def test_ac_fr51_1_handwritten_token_file_usable_on_native_windows(monkeypatch):
-    monkeypatch.setattr(os, "name", "nt")
+    _platform_axis(monkeypatch, "nt")
     _handwritten_token(TOKEN, 0o666)
     from ktalk_cli.token_file import read_token, status_payload
 
@@ -244,7 +261,7 @@ def test_ac_fr51_2_posix_wide_mode_handwritten_still_unusable(mode, monkeypatch)
     ids=["posix-0600", "nt-0666"],
 )
 def test_ac_fr51_3_nontoken_content_unusable_on_both_platforms(platform, mode, monkeypatch):
-    monkeypatch.setattr(os, "name", platform)
+    _platform_axis(monkeypatch, platform)
     _handwritten_token(JUNK, mode)
     from ktalk_cli.token_file import read_token, status_payload
 
@@ -269,7 +286,7 @@ def test_ac_fr51_4_read_token_platform_matrix_same_file(platform, mode, usable, 
     """Матрица «тот же файл × платформа»: поломка платформенной ветки вердикта
     роняет параметр своей платформы (NFR-26 AC2), обе ветки исполняются одним
     POSIX-раннером (NFR-26 AC1)."""
-    monkeypatch.setattr(os, "name", platform)
+    _platform_axis(monkeypatch, platform)
     _handwritten_token(TOKEN, mode)
     from ktalk_cli.token_file import read_token
 
@@ -412,7 +429,7 @@ def test_ac_fr52_8_barrier_skips_only_for_nt_not_any_nonposix_name(monkeypatch):
 
 
 def test_ac_fr53_1_no_chmod_advice_on_native_windows(monkeypatch, capsys):
-    monkeypatch.setattr(os, "name", "nt")
+    _platform_axis(monkeypatch, "nt")
     _handwritten_token("", 0o600)  # пустой файл — одна из причин «не пригоден»
     from ktalk_cli.cli import main
     from ktalk_cli.token_file import status_payload
@@ -420,7 +437,9 @@ def test_ac_fr53_1_no_chmod_advice_on_native_windows(monkeypatch, capsys):
     assert status_payload()["usable"] is False, "фикстура: файл в состоянии «не пригоден»"
     assert main(["token", "status"]) == 0
     out = capsys.readouterr().out
-    assert "chmod" not in out, (
+    # Ищем именно совет «chmod 600», а не подстроку chmod: имя tmp-каталога
+    # pytest (`..._no_chmod_advice0`) печатается в пути файла и содержит «chmod».
+    assert "chmod 600" not in out, (
         "AC-FR53-1 — на родной Windows совет «почините: chmod 600» не печатается: "
         "на этой платформе он не может изменить исход"
     )
@@ -462,8 +481,8 @@ def test_ac_fr53_3_advice_names_cause_and_working_cure_for_other_causes(
     """Матрица (платформа × причина): chmod-совет — только пара «POSIX × права
     шире 0600» (отдельный тест выше); остальные причины разводятся по
     отдельности, и совет называет рабочий способ записать токен заново."""
-    platform = "nt" if cause.endswith("-nt") else "posix"
-    monkeypatch.setattr(os, "name", platform)
+    platform = "nt" if cause.startswith("nt-") else "posix"
+    _platform_axis(monkeypatch, platform)
     content, mode = _CAUSES[cause]
     _handwritten_token(content, mode)
     from ktalk_cli.cli import main
