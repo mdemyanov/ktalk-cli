@@ -6,67 +6,73 @@
 
 ## Каталог ролей
 
-Промт роли — универсальный контракт **в плагине** `nauta`, читающий локальный контекст в рантайме.
-Пути столбца «Промт» — внутри плагина, не в дереве проекта; per-project копий промтов не существует.
+A role prompt is a universal contract **in the plugin** `nauta` that reads the local context
+at runtime. The paths of the "Prompt" column live inside the plugin, not in the project
+tree; per-project copies of prompts do not exist.
 
-| Роль | Команда | Промт (в плагине) | Зона |
+| Role | Command | Prompt (in the plugin) | Zone |
 |---|---|---|---|
-| researcher | `/nauta:research` | `agents/researcher-agent.md` | Контекст-сборка: домен, конкуренты, чужой код. Требований и ADR не пишет |
-| ba | `/nauta:ba` | `agents/ba-agent.md` | JTBD, FR/NFR, бизнес-правила, критерии приёмки |
-| sa | `/nauta:sa` | `agents/sa-agent.md` | Компоненты, ADR, модели данных, API-контракты |
-| qa | `/nauta:qa --mode=author`, `--mode=runner` | `agents/qa-author-agent.md`, `agents/qa-runner-agent.md` | Тест-дизайн до Dev'а; прогон сьюты и классификация падений |
-| dev | `/nauta:dev` | `agents/dev-agent.md` | Реализация по архитектуре SA через TDD |
-| devops | `/nauta:devops` | `agents/devops-agent.md` | Runbook, деплой, мониторинг, откат. Опционален |
-| tech-writer | `/nauta:tech-writer` | `agents/tech-writer-agent.md` | Подача под аудиторию. Содержание не меняет |
-| devsecops | `/nauta:devsecops` | `agents/devsecops-agent.md` | Secrets, SAST, supply-chain. **Opt-in** |
-| compliance | `/nauta:compliance` | `agents/compliance-agent.md` | Gap analysis против **переданного** стандарта. **Opt-in** |
+| researcher | `/nauta:research` | `agents/researcher-agent.md` | Context building: domain, competitors, foreign code. Writes no requirements and no ADRs |
+| ba | `/nauta:ba` | `agents/ba-agent.md` | JTBD, FR/NFR, business rules, acceptance criteria |
+| sa | `/nauta:sa` | `agents/sa-agent.md` | Components, ADRs, data models, API contracts |
+| qa | `/nauta:qa --mode=author`, `--mode=runner` | `agents/qa-author-agent.md`, `agents/qa-runner-agent.md` | Test design before Dev; suite runs and failure classification |
+| dev | `/nauta:dev` | `agents/dev-agent.md` | Implementation from the SA architecture via TDD |
+| devops | `/nauta:devops` | `agents/devops-agent.md` | Runbook, deploy, monitoring, rollback. Optional |
+| tech-writer | `/nauta:tech-writer` | `agents/tech-writer-agent.md` | Presentation for the audience. Does not change the substance |
+| devsecops | `/nauta:devsecops` | `agents/devsecops-agent.md` | Secrets, SAST, supply chain. **Opt-in** |
+| compliance | `/nauta:compliance` | `agents/compliance-agent.md` | Gap analysis against the **passed** standard. **Opt-in** |
 
-Координацию ведёт главный контекст через `/nauta:pm`; файла-субагента `pm` нет — человеческий гейт
-держит только интерактивная сессия. Две роли включаются явным решением, а не по догадке о теме:
-devsecops — в Dev-фазе по триггерам secrets/SAST/supply-chain; compliance — только когда назван
-конкретный стандарт, встроенных регламентов у неё нет.
+Coordination is held by the main context via `/nauta:pm`; there is no `pm` subagent file —
+the human gate is held only by the interactive session. Two roles are enabled by an explicit
+decision, not by a guess from the topic: devsecops — in the Dev phase, on secrets, SAST and
+supply-chain triggers; compliance — only when a concrete standard is named, it has no
+built-in regulations of its own.
 
-## Контракт вызова субагента
+## Subagent call contract
 
-Четыре пункта обязательны в каждом брифе:
+Subagent prompts are English and every role thinks in English (Think in English); replies to
+the user and `content/` files stay Russian.
 
-1. **Цель** одной фразой.
-2. **Входные файлы** — пути к контексту; субагент читает сам и «вокруг» не ищет. Один файл — один
-   исполнитель на время параллельной работы: пересечение разрешается **при выдаче задачи**
-   интерфейсным контрактом на границе, а не дисциплиной `git commit --only` после факта. Прецедент
-   — запись журнала уроков от 2026-05-07 (W4c-A) в `nauta`, не гипотеза.
-3. **Ожидаемый артефакт** — какой файл должен появиться или измениться.
-4. **Критерии приёмки** — как проверить, что задача выполнена.
+Four points are mandatory in every brief:
 
-Три правила поверх этих четырёх:
+1. **Goal** in one phrase.
+2. **Input files** — paths to the context; the subagent reads them itself and does not search
+   "around". One file — one executor for the time of parallel work: the intersection is
+   resolved **at task issue** by an interface contract at the boundary, not by
+   `git commit --only` discipline after the fact. The precedent is the lesson-journal entry
+   of 2026-05-07 (W4c-A) in `nauta`, not a hypothesis.
+3. **Expected artefact** — which file must appear or change.
+4. **Acceptance criteria** — how to check that the task is done.
 
-- **Право остановиться.** Конфликт задания с принятым решением — не решать самому: остановить эту
-  ветку, зафиксировать в отчёте дословными цитатами обеих сторон, доделать остальное.
-- **Замер вместо переноса.** Чужие числа не переиспользуются: мерить самому, называть команду,
-  привязывать замер к коммиту внутри самой команды.
-- **Мутация вместо зелени.** Сломать реализацию и показать, что проверка упала. Тест, который не
-  может упасть, выглядит ровно как тест, который проходит.
+Three rules on top of these four:
 
-**Изоляция.** Параллельные пишущие субагенты в одном дереве дают гонку: либо непересекающиеся
-списки файлов, объявленные в брифе, либо отдельный worktree на пишущего. Ревьюеры читают и работают
-параллельно с кем угодно.
+- **The right to stop.** A conflict between the task and an accepted decision is not resolved
+  alone: stop that branch, record both sides verbatim in the report, finish the rest.
+- **A measurement instead of a carry-over.** Foreign numbers are not reused: measure
+  yourself, name the command, pin the measurement to a commit inside the command itself.
+- **A mutation instead of green.** Break the implementation and show the check falling. A
+  test that cannot fall looks exactly like a test that passes.
 
-## Каталог pipelines
+**Isolation.** Parallel writing subagents in one tree produce a race: either disjoint file
+lists declared in the brief, or a separate worktree for the writer. Reviewers read and work
+in parallel with anyone.
 
-| Pipeline | Назначение | Команда |
+## Pipeline catalogue
+
+| Pipeline | Purpose | Command |
 |---|---|---|
-| project-planning | Оркестратор эпика: Researcher → BA → SA → QA-author → Dev → QA-runner → приёмка | `/nauta:pipelines:project-planning <эпик>` |
-| ba-acceptance | Гейт: сверка критериев приёмки с реализацией, вердикт | `/nauta:pipelines:ba-acceptance <требование>` |
-| critical-path | Зависимости задач эпика: критический путь | `/nauta:pipelines:critical-path <эпик>` |
+| project-planning | Epic orchestrator: Researcher → BA → SA → QA-author → Dev → QA-runner → acceptance | `/nauta:pipelines:project-planning <epic>` |
+| ba-acceptance | Gate: checks acceptance criteria against the implementation, verdict | `/nauta:pipelines:ba-acceptance <requirement>` |
+| critical-path | Epic task dependencies: the critical path | `/nauta:pipelines:critical-path <epic>` |
 
-## Куда пишет роль
+## Where a role writes
 
-Правило трёх домов — в `CLAUDE.md`. Никогда не пишутся в `content/`: test-report, acceptance-лог,
-счётчик раундов, статус стадии, план эпика, открытые вопросы, пункты бэклога.
+The three-homes rule lives in `CLAUDE.md`. Never written to `content/`: test-report,
+acceptance log, round counter, stage status, epic plan, open questions, backlog items.
 
-## Самоулучшение
+## Self-improvement
 
-Журнал уроков — append-only; артефакты этого класса периодически компактятся, рабочий образец
-процедуры — шапка самого журнала.
+The lesson journal is append-only; artefacts of this class are compacted periodically; the
+working sample of the procedure is the header of that very journal.
 
 <!-- nauta:managed:end -->

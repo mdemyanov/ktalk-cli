@@ -1,93 +1,79 @@
-# Конфигурация гейтов объёма (ADR-031 плагина nauta). Отдельный файл, потому что
-# content/.doc-root.yaml принадлежит Gramax и конфигурацию гейтов не несёт.
-#
-# Файла нет -> C11/C13/C14 тихо тривиальны, и "Errors: 0" валидатора означает
-# "не проверялось", а не "нарушений нет". Файл малформенный -> error.
-#
-# ПОРОГИ ОТКАЛИБРОВАНЫ ЗАМЕРОМ ЭТОГО РЕПОЗИТОРИЯ 2026-08-13, шаблонные значения не
-# копировались. Замер, обоснование каждого порога и правило пересмотра:
-# content/40-architecture/ADR-001-nauta-contour-spec.md
-
-# --- C11: объём статей content/ -------------------------------------------------------
-# Парная метрика: сигнал только когда T превышен И качественный признак провален.
-# Тип без записи здесь — легитимный статус «T не измерен» (FR-003), не пробел: остальные
-# типы не заведены осознанно, корпус пуст и калибровать не по чему.
 sizeBudgets:
-  # Шаблонный порог принят без изменения: ADR — это решение, а не спецификация.
-  # Процедурная детализация выносится в companion-спеку <stem>-spec.md.
-  - type: ADR
-    thresholdLines: 150
-    quality: companion-spec
-    severity: block
-
-# --- C13: объём кода ------------------------------------------------------------------
-# Расширение без записи не гейтится вовсе (.sh, .toml, .json) — это «не измерено».
+- type: ADR
+  thresholdLines: 150
+  quality: companion-spec
+  severity: block
 codeSizeBudgets:
-  # prod: единственное срабатывание на замере — registry.py (562 строки, класс Registry
-  # на 208). formatters.py при 370 строках проходит молча (decl=51) — это контейнер из
-  # тридцати коротких форматтеров, а не стена текста, и молчание здесь правильный исход.
-  - extension: .py
-    kind: prod
-    thresholdLines: 350
-    qualityThreshold: 100
-    severity: block
-
-  # test: T_S=150 при фактическом максимуме 109 (test_formatters.py) — сегодня не
-  # срабатывает никто, порог живой при разрастании тест-класса в полтора раза.
-  # warn, а не block: раздутый тест — повод для рефакторинга, не для блокировки коммита.
-  - extension: .py
-    kind: test
-    thresholdLines: 600
-    qualityThreshold: 150
-    severity: warn
-
-# --- C14: объём корневого промт-слоя --------------------------------------------------
-# Сумма строк CLAUDE.md + AGENTS.md. AGENTS.md в проекте нет — отсутствующий файл даёт 0
-# к сумме, это штатный исход. Один признак без пары: контекстное окно тратится на длину
-# независимо от структуры, второй признак здесь нечего страховать.
+- extension: .py
+  kind: prod
+  thresholdLines: 350
+  qualityThreshold: 100
+  severity: block
+- extension: .py
+  kind: test
+  thresholdLines: 600
+  qualityThreshold: 150
+  severity: warn
 promptLayerSizeBudget:
   thresholdLines: 200
   severity: block
-
-# --- Грандфазер -----------------------------------------------------------------------
-# Заморозка фактического размера на день включения гейта, а не индульгенция: пока файл
-# в пределах ceiling — warning без блокировки, первая строка сверх — error.
-# Снимается расщеплением класса, не поднятием потолка (ADR-032 Д7, ADR-018 Д5).
-# Путь repo-root-relative, "/"-separated, без ведущего "./".
 sizeBudgetGrandfathered:
-  - path: scripts/measure-session-cost.py
-    ceiling: 913
-    # payload nauta 0.39.0 (/nauta:sync-scripts): делить нельзя — перезаписывается синком
-  - path: scripts/check-ratchet.py
-    ceiling: 630
-    # payload nauta 0.39.0 (/nauta:sync-scripts): делить нельзя — перезаписывается синком
-  - path: scripts/check-content-actuality.py
-    ceiling: 351
-    # payload nauta 0.39.0 (/nauta:sync-scripts): делить нельзя — перезаписывается синком
-  - path: scripts/check-branch-discipline.py
-    ceiling: 374
-    # payload nauta 0.39.0 (/nauta:sync-scripts): делить нельзя — перезаписывается синком
-  - path: scripts/_validate_common.py
-    ceiling: 679
-    # payload nauta 0.39.0 (/nauta:sync-scripts): делить нельзя — перезаписывается синком
-  - path: src/ktalk_cli/registry.py
-    ceiling: 562
-
-  # Ниже — НЕ наш долг, а payload плагина nauta (`/nauta:sync-scripts`). C13 перечисляет
-  # файлы через `git ls-files` и не умеет исключать пути, поэтому вендоренные скрипты
-  # гейтятся наравне с нашим кодом. Расщепить их нельзя — они перезаписываются синком.
-  # Потолок = размер на версии плагина 0.26.0; после обновления payload'а гейт может
-  # заблокировать коммит — тогда потолок обновляется под новый размер, это ожидаемая
-  # операция, а не решение о долге. Сработавший при синке 0.26.0 кандидат —
-  # validate-content.py (1658 строк при T=350, decl=117 >= T_S=100), запись заведена ниже.
-  - path: scripts/_drift_check.py
-    ceiling: 501
-  - path: scripts/validate-profile.py
-    ceiling: 724
-  # Синк nauta 0.33.1 (2026-09-12): payload вырос — validate-content.py 1658 -> 1674,
-  # и приехал новый нарушитель check-status-drift.py (511 строк, decl=155). Потолки
-  # обновлены под факт новой версии — ровно та операция, что описана абзацем выше.
-  - path: scripts/validate-content.py
-    ceiling: 1778
-  - path: scripts/check-status-drift.py
-    ceiling: 511
+- path: scripts/measure-session-cost.py
+  ceiling: 913
+- path: scripts/check-ratchet.py
+  ceiling: 685
+  note: поднят 2026-10-05 под payload nauta 0.42.0
+- path: scripts/check-content-actuality.py
+  ceiling: 365
+  note: поднят 2026-10-05 под payload nauta 0.42.0
+- path: scripts/check-branch-discipline.py
+  ceiling: 374
+- path: scripts/_validate_common.py
+  ceiling: 733
+  note: поднят 2026-10-05 под payload nauta 0.42.0
+- path: src/ktalk_cli/registry.py
+  ceiling: 562
+- path: scripts/_drift_check.py
+  ceiling: 501
+- path: scripts/validate-profile.py
+  ceiling: 724
+- path: scripts/validate-content.py
+  ceiling: 1778
+- path: scripts/check-status-drift.py
+  ceiling: 511
+- path: scripts/_prompt_lock_taint.py
+  ceiling: 421
+  note: 'grandfather 2026-10-05: рост — payload nauta 0.42.0 (флотская процедура,
+    ADR-109 I3); потребитель делить payload не вправе'
+- path: scripts/check-backlog-closure.py
+  ceiling: 392
+  note: 'grandfather 2026-10-05: рост — payload nauta 0.42.0 (флотская процедура,
+    ADR-109 I3); потребитель делить payload не вправе'
+- path: scripts/execution_store_route.py
+  ceiling: 529
+  note: 'grandfather 2026-10-05: рост — payload nauta 0.42.0 (флотская процедура,
+    ADR-109 I3); потребитель делить payload не вправе'
+- path: scripts/execution_store_types.py
+  ceiling: 559
+  note: 'grandfather 2026-10-05: рост — payload nauta 0.42.0 (флотская процедура,
+    ADR-109 I3); потребитель делить payload не вправе'
+- path: scripts/hire.py
+  ceiling: 869
+  note: 'grandfather 2026-10-05: рост — payload nauta 0.42.0 (флотская процедура,
+    ADR-109 I3); потребитель делить payload не вправе'
+- path: scripts/prompt-lock-inventory.py
+  ceiling: 431
+  note: 'grandfather 2026-10-05: рост — payload nauta 0.42.0 (флотская процедура,
+    ADR-109 I3); потребитель делить payload не вправе'
+- path: scripts/subject-neighbourhood.py
+  ceiling: 391
+  note: 'grandfather 2026-10-05: рост — payload nauta 0.42.0 (флотская процедура,
+    ADR-109 I3); потребитель делить payload не вправе'
+- path: scripts/wave-brief.py
+  ceiling: 761
+  note: 'grandfather 2026-10-05: рост — payload nauta 0.42.0 (флотская процедура,
+    ADR-109 I3); потребитель делить payload не вправе'
+- path: CLAUDE.md+AGENTS.md
+  ceiling: 226
+  note: 'grandfather 2026-10-05: рост — поставленный managed-блок nauta 0.42.0 (английская
+    пара, ADR-118); payload потребитель не делит'

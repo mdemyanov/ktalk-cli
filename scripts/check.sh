@@ -1656,10 +1656,19 @@ run_roster_declaration_gate() {
   # цикла ростера тело функции ниже: замер падал с 15 имён до 10 (наблюдалось при заведении
   # сторожа, до правки).
   local loop_anchor="for suite"
+  # Третья компонента ростера (ADR-117 Д1): базовые имена ПРЯМЫХ вызовов
+  # `(uv run|python3|bash) scripts/<имя>.(py|sh)` вне трёх обёрток и цикла сьют — тот же
+  # прибор, что строка перемера §0 ADR-117-spec (комментарии исключены: хвост несёт
+  # объявление невхождения, чьё имя совпадает с именем прибора). Прямой вызов без обёртки —
+  # тоже вызов: его предмет у потребителя решается тем же правилом «в поставке либо
+  # объявлен», иначе орфан ростера невидим сторожу (issue #35: вызов есть, поставки нет).
   local roster payload_bases decl_lines
   roster="$( { grep -oE '(run_gate_if_declared|run_gate_sh_if_declared|run_suite_if_declared) "[a-z-]+"' "$CHECK_SELF" \
                  | grep -oE '"[a-z-]+"' | tr -d '"' || true
-               sed -n "/${loop_anchor} in/,/done/p" "$CHECK_SELF" | grep -oE 'test-[a-z-]+' || true; } | sort -u)"
+               sed -n "/${loop_anchor} in/,/done/p" "$CHECK_SELF" | grep -oE 'test-[a-z-]+' || true
+               grep -vE '^[[:space:]]*#' "$CHECK_SELF" \
+                 | grep -oE '(uv run|python3|bash)[[:space:]]+"?[^"[:space:]]*scripts/[a-z0-9._-]+\.(py|sh)' \
+                 | grep -oE 'scripts/[a-z0-9._-]+\.(py|sh)' | sed -e 's#.*/##' -e 's#\.[^.]*$##' || true; } | sort -u)"
   payload_bases="$(sed -n '/^PAYLOAD_FILES=(/,/^)/p' "$ORIGIN_INSTALLER" \
                      | grep -oE '"[^"]+"' | tr -d '"' | sed -e 's#.*/##' -e 's#\.[^.]*$##' | sort -u || true)"
   decl_lines="$(grep -E '^# NOT-DELIVERED: ' "$CHECK_SELF" || true)"
@@ -1756,10 +1765,16 @@ run_payload_callers_gate() {
   # Тот же якорь-из-кусков, что у соседа: заголовок цикла сьют, написанный целиком, стал бы
   # ПЕРВЫМ его вхождением в файл и сдвинул бы оба прибора ростера с 15 имён до 10.
   local loop_anchor="for suite"
+  # Третья компонента — та же, что у соседа roster-declaration (ADR-117 Д1): прямые вызовы
+  # `scripts/*.(py|sh)` вне обёрток и цикла. Прибор один и тот же в обоих сторожах — иначе
+  # «позиция в ростере» значила бы разное в двух местах одного файла.
   local roster positions rec_lines
   roster="$( { grep -oE '(run_gate_if_declared|run_gate_sh_if_declared|run_suite_if_declared) "[a-z-]+"' "$CHECK_SELF" \
                  | grep -oE '"[a-z-]+"' | tr -d '"' || true
-               sed -n "/${loop_anchor} in/,/done/p" "$CHECK_SELF" | grep -oE 'test-[a-z-]+' || true; } | sort -u)"
+               sed -n "/${loop_anchor} in/,/done/p" "$CHECK_SELF" | grep -oE 'test-[a-z-]+' || true
+               grep -vE '^[[:space:]]*#' "$CHECK_SELF" \
+                 | grep -oE '(uv run|python3|bash)[[:space:]]+"?[^"[:space:]]*scripts/[a-z0-9._-]+\.(py|sh)' \
+                 | grep -oE 'scripts/[a-z0-9._-]+\.(py|sh)' | sed -e 's#.*/##' -e 's#\.[^.]*$##' || true; } | sort -u)"
   positions="$(sed -n '/^PAYLOAD_FILES=(/,/^)/p' "$ORIGIN_INSTALLER" \
                  | grep -oE '"[^"]+"' | tr -d '"' || true)"
   rec_lines="$(grep -E '^# CALLER: ' "$ORIGIN_INSTALLER" || true)"
@@ -1931,6 +1946,22 @@ run_gate_if_declared "check-test-subject-governs" "1"
 # вовсе, значит нет и предмета — «нечего проверять», не «не смог проверить» (ADR-007 Д1).
 run_gate_if_declared "check-content-actuality" "1"
 
+# check-prompt-layer-cyrillic (ADR-118 Д2, DEV-487). Предмет — кириллические строки пяти
+# поверхностей промт-слоя (agents/, commands/, корневая пара, .claude/skills/, пара шаблонов)
+# против классового реестра в самом приборе: дрейф (строка вне классов) — exit 1 жёстко,
+# протухлость (класс/фрагмент без живого носителя) — warn, exit 0. Спека ADR-118 шаг check.sh
+# не называет — ступень выбрана --fast: замер живого дерева < 0,2 с (чистый Python, stdlib),
+# и дрейф языка — свойство КОММИТА, а не агрегат волны; ждать --full значило бы дать
+# untranslated-строке дожить до закрытия волны, что спека запрещает дословно («SHALL NOT
+# survive the wave untranslated or unclassed»).
+#
+# Предмет — этот же репозиторий: реестр классов держит держатели nauta (глоссарий, SA-031,
+# шаблоны), у потребителя этих поверхностей нет вовсе — прибор печатает объявленное молчание
+# («поверхностей промт-слоя в этом дереве нет») и выходит 0. Объявление невхождения §3.2
+# ADR-085, метка — та же, что у check-onboarding-staleness ниже.
+# NOT-DELIVERED: check-prompt-layer-cyrillic — предмет — репозиторий nauta
+run_gate_if_declared "check-prompt-layer-cyrillic"
+
 
 if [[ "$MODE" == "--full" ]]; then
   # check-backlog-closure (ADR-012 Д4, Ruling D задачи 8/S7-DEV-003): гейт живёт в --full,
@@ -2042,8 +2073,11 @@ if [[ "$MODE" == "--full" ]]; then
   # дерева). Живёт в --full, не в --fast, по тому же основанию, что соседи выше: предмет —
   # СОСТОЯНИЕ ДЕРЕВА относительно постоянного документа, а не отдельный шаг TDD.
   #
-  # Ни один код не мягкий (вызов БЕЗ аргумента): и расхождение (1), и «не смог воспроизвести»
-  # (3) красят обязательную ступень своими текстами (ADR-007 Д1).
+  # Ни один код не мягкий, КРОМЕ объявленного здесь (ADR-117 Д3, issue #34): код 4 — ТОЛЬКО
+  # дрейф свежести (запись честна на названном коммите, HEAD ушёл) — мягкий, вторым
+  # аргументом вызова, по прецеденту ADR-072 Д4 у check-ratchet. Ложь о названном коммите
+  # (1) и «не смог воспроизвести» (3) красят обязательную ступень своими текстами (ADR-007
+  # Д1); оба предиката разошлись — жёсткий старше (код 1).
   #
   # Предмет — этот же репозиторий: проверяемый документ — `AGENTS.md` дерева разработки nauta,
   # а не онбординг-текст потребителя; у потребителя своя копия и свой состав чисел. Дерево-
@@ -2053,7 +2087,7 @@ if [[ "$MODE" == "--full" ]]; then
   # якорена на начало строки, отступ блока --full сделал бы запись невидимой обоим её
   # читателям.
 # NOT-DELIVERED: check-suite-cost-pin — предмет — репозиторий nauta
-  run_gate_if_declared "check-suite-cost-pin"
+  run_gate_if_declared "check-suite-cost-pin" "4"
 
   # measure-session-cost (ADR-102 Д1/Д2, спутник §3/§5/§10) — прибор цены сессии и вердикт по
   # ключу `sessionCostBudget` (.nauta-gates.yaml). Живёт в --full, не в --fast, по тому же
@@ -2371,8 +2405,18 @@ fi
 # проверок) и failed=0 (запись — доказательство ПРОШЕДШЕГО прогона, не попытки). Исход шага не
 # заведён в failed: сама запись — bookkeeping, а не гейт, и её отказ не смеет ронять уже
 # зелёный `--full` (best-effort, докстрока прибора).
+# ADR-117 Д1 (issue #35): прибор записи — прямой вызов (вне обёрток ростера) и НЕ
+# доставляется потребителю (вне PAYLOAD_FILES). Вызов — только под `[[ -f ]]`: на дереве
+# потребителя неограждённый `uv run` падал бы `error: Failed to spawn` внутри зелёного
+# `--full`. Ветке отсутствия ЗАПРЕЩЕНО молчать (ADR-085 §3): невхождение объявляется
+# строкой [INFO] с меткой `_not_delivered_label` — молчание выглядело бы исполненным шагом.
+# NOT-DELIVERED: full-run-record — предмет — репозиторий nauta
 if [[ "$MODE" == "--full" && "$failed" -eq 0 ]]; then
-  uv run scripts/full-run-record.py --record || true
+  if [[ -f scripts/full-run-record.py ]]; then
+    uv run scripts/full-run-record.py --record || true
+  else
+    echo "[INFO] full-run-record: $(_not_delivered_label full-run-record) — запись зелёного --full не выполнена"
+  fi
 fi
 
 _finish

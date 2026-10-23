@@ -224,21 +224,35 @@ def classify(rel: str, marker_lines: list[str], tracked: set[str]) -> tuple[str,
                 f"значение одновременно) — считаны опоры"
             )
         unresolved = []
+        nonpaths = []
         for token in anchors:
             reason = _malformed(token)
             if reason is not None:
                 unresolved.append(f"`{token}` (форма: {reason})")
             elif token not in tracked:
-                unresolved.append(f"`{token}`")
+                # ADR-117 §8.1 #9 (DEV-484): бэктик-слово без «/» и без расширения и
+                # hex-sha 7-40 — НЕ пути: имя прибора/функции и коммит-метка легальны как
+                # опоры-указатели, жёсткий «устарел» на них — ложный отказ.
+                if ("/" not in token and "." not in token) or re.fullmatch(
+                        r"[0-9a-fA-F]{7,40}", token):
+                    nonpaths.append(token)
+                else:
+                    unresolved.append(f"`{token}`")
         if unresolved:
             return "outdated", [
                 f"VIOLATION {rel}: устарел — не разрешились в git ls-files: "
                 + ", ".join(unresolved)
             ] + notes
-        return "actual", [
+        lines = [
             f"OK {rel}: актуален — опоры разрешились ({len(anchors)}): "
             + ", ".join(f"`{a}`" for a in anchors)
-        ] + notes
+        ]
+        if nonpaths:
+            lines.append(
+                f"[INFO] {rel}: не-пути вне проверки ({', '.join(f'`{x}`' for x in nonpaths)}) "
+                f"— слово без «/» и расширения и hex-sha 7-40 опорой-путём не являются "
+                f"(ADR-117 §8.1 #9)")
+        return "actual", lines + notes
 
     if refusals:
         return "refusal", [f"INFO {rel}: объявленный отказ — {'; '.join(refusals)}"] + notes

@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import hashlib
 import re
+import subprocess
 import sys
 from dataclasses import dataclass
 from pathlib import Path
@@ -607,6 +608,55 @@ def _lesson_blocked_by_issue(rec: dict, destiny: str, repo_root: Path) -> str | 
     return None
 
 
+# Кэш «корень -> отслеживаемые пути» (None -- корень вне git-дерева). Заменяет два
+# lru_cache-помощника: C13 считает top-level декларации, и тело проверки целиком живёт в
+# ОДНОЙ функции ниже -- 24-я декларация модуля, не 27-я (ADR-063 Д1, DEV-484).
+_LS_FILES_CACHE: dict[str, frozenset[str] | None] = {}
+
+
+def _lesson_carrier_unresolved(carrier, repo_root: Path) -> str | None:
+    """ADR-117 §8.1 #7 (DEV-484): судьба `closed` обязана называть РАЗРЕШИМЫЙ носитель --
+    путь/путь:строка/путь::узел/путь §N/список через запятую/ADR-NNN Дn. Заглушка (D1 и
+    подобные) -- маскированный отказ: строка «закрыта», а куда перенесена -- не разрешить.
+
+    Один адрес: путь дерева (с необязательными :строка / ::узел / §N) либо ADR-NNN [Дn]
+    (файл решения ищется по префиксу номера). Путь разрешается `git ls-files` (дословно
+    §8.2); путь корня БЕЗ каталога -- файл корня дерева с расширением (`AGENTS.md`) --
+    законная форма, а не «слово без /». Дерево БЕЗ git (синтетический стенд) разрешение
+    исполнить не может: проверяется только форма адреса, не существование файла."""
+    if not isinstance(carrier, str) or not carrier.strip():
+        return "судьба closed без носителя-адреса (§8.2 ADR-117)"
+    root = str(repo_root)
+    if root not in _LS_FILES_CACHE:
+        try:
+            proc = subprocess.run(["git", "-C", root, "ls-files"],
+                                  capture_output=True, text=True, timeout=30)
+            _LS_FILES_CACHE[root] = (frozenset(proc.stdout.splitlines())
+                                     if proc.returncode == 0 else None)
+        except (OSError, subprocess.SubprocessError):
+            _LS_FILES_CACHE[root] = None
+    tracked = _LS_FILES_CACHE[root]
+    bad: list[str] = []
+    for tok in (t.strip() for t in carrier.split(",")):
+        if not tok:
+            continue
+        m = re.fullmatch(r"(ADR-\d{3})(?:\s*Д\d+)?", tok)
+        if m:
+            if not any(repo_root.glob(f"content/**/{m.group(1)}*.md")):
+                bad.append(tok)
+            continue
+        m = re.match(r"^(\S+?)(?:::\S*|:\d+|\s*§\S+)?$", tok)
+        rel = m.group(1) if m else tok
+        if "/" not in rel and "." not in rel:
+            bad.append(tok)  # не путь и не ADR -- ни одной формой не разрешается
+        elif tracked is not None and rel not in tracked:
+            bad.append(tok)
+    if bad:
+        return (f"перенос закрыт адресом, не разрешающимся ни одной формой §8.2 ADR-117: "
+                f"{bad!r} -- путь дерева либо ADR-NNN [Дn]")
+    return None
+
+
 def check_lesson_destiny(registry_path: Path, repo_root: Path) -> list[Issue]:
     """C20-форма (ADR-088 Д4): сверка `.nauta-lesson-destiny.yaml` с живой таблицей журнала и
     файлами `content/lessons-archive/*.md`, пять инвариантов §3 ADR-088-spec + шестая ветка
@@ -665,6 +715,10 @@ def check_lesson_destiny(registry_path: Path, repo_root: Path) -> list[Issue]:
                     "переходное состояние (§4 ADR-088-spec)", rec))
             if destiny != "closed" or not rec.get("carrier"):  # И4
                 issues.append(issue("перенос строки без разрешённой судьбы", rec))
+            if destiny == "closed":  # ADR-117 §8.1 #7 -- разрешимость носителя
+                carr_msg = _lesson_carrier_unresolved(rec.get("carrier"), repo_root)
+                if carr_msg is not None:
+                    issues.append(issue(carr_msg, rec))
             if row_sha not in arch.get(archived_in, set()):  # И3
                 issues.append(issue(
                     f"строка не найдена в названном файле архива {archived_in!r}", rec))

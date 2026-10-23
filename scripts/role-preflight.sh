@@ -15,7 +15,7 @@
 # правдоподобный срез общей части: срез не о своей задаче роль читает до конца и работает по
 # нему всю задачу.
 #
-# Usage: bash scripts/role-preflight.sh <task-id>
+# Usage: bash scripts/role-preflight.sh <task-id> | --no-task (бриф не назвал задачу)
 #   NAUTA_SLICE_LIMIT — предел среза в байтах (по умолчанию 8192)
 set -u
 
@@ -27,19 +27,24 @@ cd "$REPO" || exit 2
 die() { printf 'ОШИБКА: %s\n' "$1" >&2; shift; for l in "$@"; do printf '  %s\n' "$l" >&2; done; exit 2; }
 
 task="${1-}"
-[ "$#" -ge 1 ] || die "задача не названа" "Usage: bash scripts/role-preflight.sh <task-id>"
-case "$task" in
-  -*) die "идентификатор задачи '$task' начинается с дефиса — это опция, а не задача" \
-          "срез строится ВОКРУГ задачи; опций у него нет" ;;
-esac
-trimmed="$(printf '%s' "$task" | tr -d '[:space:]')"
-[ -n "$trimmed" ] || die "идентификатор задачи пуст ('$task') — разрешать нечего"
-command -v bd >/dev/null 2>&1 || die "бинаря bd нет — контур И недоступен, задача '$task' не разрешается"
-
-bead="$(bd show "$task" --json 2>/dev/null)"; rc=$?
-if [ "$rc" -ne 0 ] || [ -z "$bead" ]; then
-  die "идентификатор '$task' не разрешается ни в одну задачу контура И (bd show → rc=$rc)" \
-      "проверьте написание: срез, напечатанный по чужой задаче, выглядит исправным"
+[ "$#" -ge 1 ] || die "задача не названа" "Usage: bash scripts/role-preflight.sh <task-id> | --no-task"
+# `--no-task` — ЯВНЫЙ выбор брифа без задачи (разовый вызов команды, дерево без bd): общая часть
+# среза, задача не разрешается. Отсутствие аргумента им НЕ является — забытый номер остаётся отказом.
+bead=""
+if [ "$task" != "--no-task" ]; then
+  case "$task" in
+    -*) die "идентификатор задачи '$task' начинается с дефиса — это опция, а не задача" \
+            "единственная опция среза — --no-task (бриф не назвал задачу)" ;;
+  esac
+  trimmed="$(printf '%s' "$task" | tr -d '[:space:]')"
+  [ -n "$trimmed" ] || die "идентификатор задачи пуст ('$task') — разрешать нечего"
+  command -v bd >/dev/null 2>&1 || die "бинаря bd нет — контур И недоступен, задача '$task' не разрешается" \
+      "бриф без задачи — bash scripts/role-preflight.sh --no-task"
+  bead="$(bd show "$task" --json 2>/dev/null)"; rc=$?
+  if [ "$rc" -ne 0 ] || [ -z "$bead" ]; then
+    die "идентификатор '$task' не разрешается ни в одну задачу контура И (bd show → rc=$rc)" \
+        "проверьте написание: срез, напечатанный по чужой задаче, выглядит исправным"
+  fi
 fi
 
 body="$(mktemp "${TMPDIR:-/tmp}/role-preflight-XXXXXX")"
@@ -47,6 +52,10 @@ trap 'rm -f "$body"' EXIT
 exec 3>&1 1>"$body"
 
 # ===== задача ==============================================================================
+if [ -z "$bead" ]; then
+  printf '===== СРЕЗ РОЛИ — без задачи (--no-task) =====\n'
+  printf 'задача: бриф её не назвал — предмет объявлен брифом координатора; ниже общая часть дерева\n'
+else
 printf '===== СРЕЗ РОЛИ — задача %s =====\n' "$task"
 printf '%s' "$bead" | python3 -c '
 import json, sys
@@ -62,6 +71,7 @@ for label in b.get("labels") or []:
     if label.startswith("branch:"):
         print("ветка эпика по метке бида: %s" % label.split(":", 1)[1])
 '
+fi
 
 # ===== ветка, база, чистота дерева =========================================================
 printf '\n----- ветка, база, дерево -----\n'

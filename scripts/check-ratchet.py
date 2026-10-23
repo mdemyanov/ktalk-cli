@@ -569,6 +569,60 @@ def resolve_carrier(named: str | None, cwd: Path, root: Path | None) -> tuple[Pa
     return path, RC_OK
 
 
+#: Путь прибора внутри объявленной команды размерности (AC-016, ADR-117 Д9).
+_INSTRUMENT_RE = re.compile(r"scripts/[A-Za-z0-9_.-]+\.(?:py|sh)")
+#: Объявление единицы в тексте прибора: `# ratchet-unit: <поле> <единица>`.
+_UNIT_MARKER_RE = re.compile(r"#\s*ratchet-unit:\s+(\S+)\s+(\S+)")
+_GREP_FIELD_RE = re.compile(r"grep(?:\s+-\w+\s+\S+)*\s+(\S+)")
+
+
+def check_instrument_units(carrier: Path, declared: dict, rep: Report,
+                           root: Path | None) -> None:
+    """AC-016 (ADR-117 Д9, DEV-484): единица размерности обязана совпадать с единицей,
+    которую объявляет сам прибор (`# ratchet-unit: <поле> <единица>` в тексте прибора,
+    названного командой). Границы: команда без пути `scripts/<имя>.(py|sh)` — вне проверки;
+    прибор без объявления — [INFO] «не подтверждена», код не меняется; носитель ВНЕ дерева
+    разбора (синтетический стенд с явным `--carrier`) и дерево вовсе без `scripts/` — вне
+    проверки: у чужого дерева свои приборы, и «дерево без приборов» неотличимо от команды,
+    у которой прибора нет."""
+    if root is None:
+        return
+    try:
+        if not carrier.resolve().is_relative_to(root.resolve()):
+            return
+    except OSError:
+        return
+    if not (root / "scripts").is_dir():
+        return
+    for name, dim in declared.items():
+        command = str(dim.get("command") or "")
+        im = _INSTRUMENT_RE.search(command)
+        if not im:
+            continue
+        rel = im.group(0)
+        path = root / rel
+        if not path.is_file():
+            rep.fail(RC_USAGE, f"  ✗ размерность {name}: прибор {rel}, названный командой, не "
+                              f"разрешается в этом дереве — почти-совпадение имени не есть "
+                              f"«прибор назван» (AC-016, ADR-117 Д9)")
+            continue
+        gm = _GREP_FIELD_RE.search(command)
+        field = gm.group(1) if gm else "*"
+        text = path.read_text(encoding="utf-8", errors="replace")
+        units = dict(_UNIT_MARKER_RE.findall(text))
+        if field not in units and "*" not in units:
+            rep.say(f"  [INFO] {name}: единица {dim.get('unit')!r} не подтверждена прибором "
+                    f"{rel} — объявления `# ratchet-unit:` для поля {field} нет (AC-016)")
+            continue
+        declared_unit = str(dim.get("unit") or "")
+        inst_unit = units.get(field) or units.get("*")
+        if inst_unit != declared_unit:
+            rep.fail(RC_USAGE, f"  ✗ размерность {name}: объявленная единица {declared_unit!r} "
+                              f"расходится с единицей прибора {rel} (поле {field}: "
+                              f"{inst_unit!r}) — ряд «стало лучше/хуже» зелёный на "
+                              f"несравнимых величинах (AC-016, ADR-117 Д9)")
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description="храповик волны: ряд записей, а не потолок")
     ap.add_argument("--carrier", default=None, help=f"носитель ряда (умолчание — {CARRIER_NAME})")
@@ -609,6 +663,7 @@ def main() -> int:
     degradations = check_degradations(doc, rep)
     blocks = split_series(doc, declared, rep)
     check_crossbase(carrier, declared, gates_dimensions(carrier, cwd), rep)
+    check_instrument_units(carrier, declared, rep, root)
     check_open_wave(doc, blocks, args.closing, rep)
 
     current = args.closing or str(doc.get("openWave") or "")
