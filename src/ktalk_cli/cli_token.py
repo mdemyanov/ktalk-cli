@@ -65,10 +65,11 @@ def _cmd_status(args: argparse.Namespace) -> int:
         return EXIT_OK
     print(f"present: True, права {mode}")
     if token is None:
-        print(
-            "usable: False — файл пуст или его права шире 0600; "
-            f"почините: chmod 600 {path}"
-        )
+        # Совет приходит из `status_payload` — пара (причина × платформа):
+        # chmod существует только на платформах с выразимыми POSIX-битами и
+        # только для причины «права шире» (ADR-028 §3).
+        advice = payload["advice"] or "запишите токен: ktalk token set -"
+        print(f"usable: False — {advice}")
         return EXIT_OK
     print(f"usable: True, {_mask(token)}")
     return EXIT_OK

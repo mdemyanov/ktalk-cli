@@ -35,10 +35,11 @@ namespaces:
     scope: namespace
     allocation: allocated
     populated: true
-    # 27 — выдан эпику ktalk-mcp-599 «Единый механизм конфигурации» ДО фан-аута, одним актом
-    # (шаг 2 ритуала ветки): ADR-027 — снятие чтения окружения и .env, `ktalk config set`,
-    # sync без авто-skipped. Статьи под номером ещё нет — highwater впереди корпуса законно.
-    highwater: 27
+    # 28 — выдан эпику ktalk-mcp-mls «Родная Windows» тем же коммитом, что и сам файл
+    # решения: ADR-028 — платформенная политика записи токена/конфигурации и вердикта
+    # пригодности на родной Windows (FR-49…FR-53). 27 до этого закрывался заранее,
+    # ДО фан-аута эпика ktalk-mcp-599 (см. историю в git).
+    highwater: 28
     graveyard: content/00-project/adr/_index.md
 
   # `ops` — дом рунбуков DevOps (ADR-023 §3, issue #7: OPS-001 использовался в 10 местах
@@ -56,7 +57,10 @@ namespaces:
     populated: true
     # 4 — выдан эпику ktalk-mcp-599 ДО фан-аута тем же актом, что ADR-027: OPS-004 —
     # рунбук выпуска 4.0.0 и переезда оператора с переменных окружения на ktalk token/config set.
-    highwater: 4
+    # 5 — выдан эпику ktalk-mcp-mls «Родная Windows» тем же коммитом, что и сам файл:
+    # OPS-005 — рунбук выпуска 4.0.1 (платформенная политика ADR-028: приёмка репортёром
+    # на Windows 11, откат, последействия в контуре плагина ktalk-plugin).
+    highwater: 5
     graveyard: content/70-operations/_index.md
 
   # Дом контракта поведения требований (ADR-021, C15/C16 валидатора nauta 0.26.0). Пустой

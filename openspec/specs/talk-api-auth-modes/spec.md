@@ -17,7 +17,11 @@ variable is removed as a credential source, leaving the token file — written o
 `ktalk token set` — as the sole source; the one-time removal warning for
 `KTALK_PERSONAL_API_KEY` is superseded by the general superseded-variable detection of
 `cli-configuration-mechanism`, which also covers `KTALK_SESSION_TOKEN` and the other variables
-this round removes.
+this round removes. The token file's platform completeness — the write via `ktalk token set`, the
+usability verdict, and the remediation advice, on native Windows alongside POSIX — is governed
+from `content/30-requirements/2026-10-23-windows-native-auth.md` FR-50, FR-51, FR-53, with the
+POSIX invariants restated there (FR-52) under the threat-model and testability constraints NFR-25,
+NFR-26 of the same file.
 
 ## Requirements
 
@@ -46,6 +50,65 @@ to set. Every request SHALL carry the `sessionToken` query parameter; no request
 - **WHEN** the token file does not exist, is unreadable, or was never written by `ktalk token set`
 - **THEN** the client SHALL fail before any network call, with a message naming `ktalk token set`
   as the way to resolve it
+
+### Requirement: The token file's write path, usability verdict, and remediation advice are platform-complete
+
+The token file lifecycle SHALL deliver the same outcomes on every supported platform, with the
+platform's own isolation boundary standing in where POSIX permission bits are not expressible. On
+such a platform (native Windows), `ktalk token set` SHALL complete successfully, and a token file
+whose content matches the token format SHALL be reported usable and SHALL resolve the credential —
+the usability verdict SHALL NOT rest on a condition the platform cannot satisfy (a POSIX bit
+pattern a file there cannot carry). Format validation of the value itself SHALL NOT change with
+the platform. On POSIX nothing changes: a mode wider than `0600` SHALL continue to yield no token,
+a symlinked token path or parent SHALL continue to be refused before any write, and the resulting
+file and directory permissions SHALL stay as they are today. Remediation advice printed for a
+present-but-unusable token file SHALL name a cure executable on the platform that printed it, or
+state the cause and the working way to write the token again; a cure that cannot change the
+outcome on that platform SHALL NOT be printed.
+
+#### Scenario: `ktalk token set -` succeeds on native Windows
+
+- **WHEN** the command runs on native Windows with a value matching the token format
+- **THEN** the command SHALL succeed, and the written token SHALL be usable by the same
+  installation without manual repair
+
+#### Scenario: A manually written token file is usable on native Windows
+
+- **WHEN** a token file is created by hand on native Windows (not via `ktalk token set`), its
+  content matching the token format
+- **THEN** `ktalk token status` SHALL report the file usable, and credential resolution SHALL use
+  that file's value
+
+#### Scenario: A manually written file with non-token content stays unusable on native Windows
+
+- **WHEN** a token file on native Windows carries content that does not match the token format
+- **THEN** the usability verdict SHALL remain unusable — usability still means a well-formed
+  value, not any content
+
+#### Scenario: POSIX wide-mode rejection is unchanged
+
+- **WHEN** on POSIX the token file's mode is wider than `0600`
+- **THEN** no token SHALL be yielded from it and the verdict SHALL remain unusable — the same
+  fail-closed outcome as before this requirement
+
+#### Scenario: POSIX symlink refusal on the token write path is unchanged
+
+- **WHEN** on POSIX the token path or its parent is an existing symlink
+- **THEN** the write SHALL be refused before anything is created, and nothing SHALL be written
+  through the link
+
+#### Scenario: POSIX resulting permissions are unchanged
+
+- **WHEN** on POSIX `ktalk token set` completes a write
+- **THEN** the resulting file and directory permissions SHALL be as before this requirement
+
+#### Scenario: Remediation advice is executable on the platform that printed it
+
+- **WHEN** `ktalk token status` (or the aggregate reusing its verdict) reports a
+  present-but-unusable token file on a given platform
+- **THEN** executing the printed cure on that same platform SHALL lead to a usable verdict, or the
+  advice SHALL state the cause and the working way to write the token again; on native Windows a
+  POSIX-only cure SHALL NOT be printed
 
 ### Requirement: Superseded credential variables are diagnosed by `cli-configuration-mechanism`, not by this capability
 

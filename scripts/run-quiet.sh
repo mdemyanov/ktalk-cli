@@ -17,12 +17,25 @@
 # команды и обратно неизменёнными; своего вердикта у обёртки нет.
 #
 # Usage: bash scripts/run-quiet.sh <команда> [аргументы…]
-#   NAUTA_QUIET_DIR       — каталог файлов полного вывода (по умолчанию $TMPDIR)
+#   NAUTA_QUIET_DIR       — каталог файлов полного вывода (по умолчанию
+#                           $(git rev-parse --git-common-dir)/nauta-quiet в git-дереве,
+#                           иначе $TMPDIR; ADR-117 §8.1 #11)
 #   NAUTA_QUIET_MAX_LINES — предел сводки в строках (по умолчанию 20, план Т2)
 set -u
 
 MAX_LINES="${NAUTA_QUIET_MAX_LINES:-20}"
-OUT_DIR="${NAUTA_QUIET_DIR:-${TMPDIR:-/tmp}}"
+# ADR-117 §8.1 #11 (NA-EPIC-58): умолчание — ВНУТРИ git-дерева вызова,
+# `$(git rev-parse --git-common-dir)/nauta-quiet`: полный вывод переживает сессию и
+# переносится вместе с деревом, а не умирает с временным каталогом. NAUTA_QUIET_DIR
+# перебивает умолчание (ручка потребителя); не-git каталог — прежний $TMPDIR.
+_qd_git_common="$(git rev-parse --git-common-dir 2>/dev/null || true)"
+if [[ -n "${NAUTA_QUIET_DIR:-}" ]]; then
+  OUT_DIR="${NAUTA_QUIET_DIR}"
+elif [[ -n "$_qd_git_common" ]]; then
+  OUT_DIR="${_qd_git_common%/}/nauta-quiet"
+else
+  OUT_DIR="${TMPDIR:-/tmp}"
+fi
 
 if [ "$#" -lt 1 ]; then
   echo "ОШИБКА: run-quiet.sh обёртывает команду, а команда не названа." >&2

@@ -51,7 +51,7 @@ def _run(argv, monkeypatch=None):
         root = Path(os.environ["XDG_CONFIG_HOME"]) / "ktalk-mcp"
         root.mkdir(parents=True, exist_ok=True)
         token = root / "token"
-        token.write_text("super-secret-session-value", encoding="utf-8")
+        token.write_text("supersecretsessionvalue01", encoding="utf-8")
         token.chmod(0o600)
         (root / "config.toml").write_text(
             'schema_version = 1\n\n[talk]\nbase_url = "https://test.ktalk.ru"\n',
@@ -133,7 +133,7 @@ def test_journal_does_not_contain_secret_values(httpx_mock: HTTPXMock, monkeypat
 
     from ktalk_cli import write_journal
 
-    assert "super-secret-session-value" not in write_journal.journal_path().read_text(
+    assert "supersecretsessionvalue01" not in write_journal.journal_path().read_text(
         encoding="utf-8"
     )
 

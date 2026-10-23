@@ -79,50 +79,70 @@ MCP-слой снят ADR-022 целиком — единственная пов
 
 <!-- nauta:managed:begin protocol=1 — блок до строки nauta:managed:end целиком перезаписывается командой /nauta:init: правка внутри него не переживает следующий прогон, свой текст держите снаружи блока. -->
 
-## Требования к рассуждениям
+## Working language
 
-1. **Действуй первым.** Нужна информация — читай, не спрашивай.
-2. **Факты, не версии.** Приводи вывод инструмента, цитируй файл. Не проверил — не утверждай.
-3. **Верифицируй перед выводом.** «Работает», «исправлено», «готово» без вывода команды — не результат.
-4. **Лаконичность.** Проблема → решение → результат.
+Think in English: reasoning, planning and working notes stay English whatever the request's
+language. Answer the user in Russian and write every `content/` file in Russian. Quotations,
+paths, commands and identifiers keep their source language.
 
-## Порядок работы
+## Reasoning requirements
 
-Ролевую работу ведут субагенты плагина `nauta`, координацию — главный контекст (`/nauta:pm`).
-Канонический порядок: Researcher (опц.) → BA → SA → QA-author → Dev → QA-runner → приёмка BA →
-DevOps (если есть деплой). Каталог ролей и контракт вызова субагента — в `AGENTS.md`.
+1. **Act first.** When information is needed, read it with a tool rather than guess or ask
+   for it; ask the human only what the tree cannot answer. The intent and the perimeter of a
+   request are not in the tree — if they cannot be named from the request, ask.
+2. **Facts, not versions.** Quote tool output, cite files, show the run. If you have not
+   checked it, do not say it.
+3. **One tool per goal.** Do not duplicate searches and do not re-read what is already
+   known. Independent tasks go in parallel calls.
+4. **Verify before you claim.** "Works", "fixed", "done" — only with proof: a test, command
+   output, a grep result.
+5. **Brevity.** A structured answer without filler: problem → solution → result.
+6. **Guides go into memory.** Created an agent, a script or a process — record it in
+   auto-memory (a memory file plus a line in its `MEMORY.md` index) for other agents.
 
-## Правило трёх домов
+## Order of work
 
-- Переживёт закрытие эпика как ответ на «почему так» → `content/`.
-- Машинно-проверяемый контракт поведения → `openspec/specs/<capability>/spec.md`.
-- Живёт только внутри эпика (очередь, стадии, счётчики раундов, test-report) → стор задач,
-  **никогда** не в `content/`.
+Role work is done by the subagents of the `nauta` plugin; coordination is held by the main
+context (`/nauta:pm`). Canonical order: Researcher (optional) → BA → SA → QA-author → Dev →
+QA-runner → BA acceptance → DevOps (when there is a deploy). The role catalogue and the
+subagent call contract live in `AGENTS.md`.
 
-Статья в `content/` и её capability-спека объявляют пару строкой `**Capability:**`.
-Язык дельты («теперь стало», «раунд 3», «переделано после ревью») в постоянном документе запрещён.
+## The three-homes rule
 
-## Красные линии (универсальные)
+- Survives the epic's closure as an answer to "why so" → `content/`.
+- A machine-checkable behaviour contract → `openspec/specs/<capability>/spec.md`.
+- Lives only inside an epic (queue, stages, round counters, test-report) → the «стор задач»
+  store, **never** in `content/`.
 
-- НЕ публиковать секреты: `.env`, токены, API-ключи, credentials, приватные ключи. Содержимое
-  каждого нового файла проверяется до `git add`; реальное значение вместо плейсхолдера — блокер.
-- НЕ включать PII: реальные имена, контакты, персональные данные.
-- НЕ менять `content/.doc-root.yaml` и схему properties без решения SA и ADR.
-- НЕ создавать статьи в `content/` без обязательных properties.
-- НЕ брать задачу `/nauta:dev` без предшествующего артефакта SA.
-- НЕ передавать тесты в QA-runner до стабов QA-author.
-- Тесты и линтеры (если в проекте есть) — зелёные перед коммитом.
+An article in `content/` and its capability spec declare the pair with the `**Capability:**`
+line. «Язык дельты» ("now it became", "round 3", "reworked after review") is forbidden in a
+permanent document.
 
-## Объём
+## Red lines (universal)
 
-Пиши плотно: таблицы и списки вместо простыней, ведущее предложение несёт главное. Сумма строк
-`CLAUDE.md` + `AGENTS.md` — предмет гейта объёма; порог живёт в `.nauta-gates.yaml`, и без этого
-файла проверка молчит, а «Errors: 0» валидатора означает «не проверялось», не «нарушений нет».
+- DO NOT publish secrets: `.env`, tokens, API keys, credentials, private keys. The content
+  of every new file is checked before `git add`; a real value instead of a placeholder is a
+  blocker.
+- DO NOT include PII: real names, contacts, personal data.
+- DO NOT change `content/.doc-root.yaml` and the properties schema without an SA decision
+  and an ADR.
+- DO NOT create articles in `content/` without the mandatory properties.
+- DO NOT take a `/nauta:dev` task without a preceding SA artefact.
+- DO NOT hand tests to QA-runner before QA-author's stubs.
+- Tests and linters (when the project has them) — green before a commit.
 
-## Самоулучшение
+## Size
 
-- `content/lessons-learned.md` — append-only журнал уроков команды.
-- Артефакты этого класса периодически компактятся; рабочий образец процедуры — шапка самого журнала.
-- Находки об инструментах и API — в auto-memory, не в `content/`.
+Write densely: tables and lists instead of walls of text; the leading sentence carries the
+main point. The line sum of `CLAUDE.md` + `AGENTS.md` is the subject of the size gate; the
+threshold lives in `.nauta-gates.yaml`, and without that file the check stays silent —
+"Errors: 0" from the validator then means "not checked", not "no violations".
+
+## Self-improvement
+
+- `content/lessons-learned.md` — the team's append-only journal of lessons.
+- Artefacts of this class are compacted periodically; the working sample of the procedure is
+  the header of that very journal.
+- Findings about tools and APIs go to auto-memory, not to `content/`.
 
 <!-- nauta:managed:end -->
