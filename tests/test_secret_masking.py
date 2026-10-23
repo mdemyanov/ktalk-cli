@@ -17,7 +17,7 @@ import pytest
 from pytest_httpx import HTTPXMock
 
 SECRET = "pk-supersecret-abcdef123456"
-SESSION_SECRET = "sess-supersecret-abcdef123456"
+SESSION_SECRET = "sesssupersecretabcdef123456"
 
 
 @pytest.fixture
