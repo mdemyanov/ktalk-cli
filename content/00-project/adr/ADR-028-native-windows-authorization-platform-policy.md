@@ -6,7 +6,7 @@ properties:
   - name: Фаза
     value: [Production]
   - name: Статус
-    value: [Draft]
+    value: [Approved]
 ---
 
 # ADR-028: Платформенная политика авторизации на родной Windows
