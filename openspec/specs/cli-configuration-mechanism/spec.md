@@ -12,7 +12,10 @@ being read as a value and without blocking a working ritual. Source:
 tools-ai/ktalk-plugin#13, owner decisions 1-3, 2026-09-18). Token file resolution itself (the
 session credential) stays owned by `talk-api-auth-modes`; registry path resolution stays owned by
 `host-project-config-discovery` — this capability owns the workspace address and the cross-cutting
-detection of superseded environment configuration, not either path.
+detection of superseded environment configuration, not either path. The write side of that
+address — `ktalk config set base-url` completing on every supported platform — is governed from
+`content/30-requirements/2026-10-23-windows-native-auth.md` FR-49, with the POSIX invariants
+restated there (FR-52) under the constraints NFR-25, NFR-26 of the same file.
 
 ## Requirements
 
@@ -45,6 +48,34 @@ call.
   set
 - **THEN** resolving the base URL SHALL fail before any network call, with a message naming
   `ktalk config set base-url <url>` as the command to run
+
+### Requirement: The workspace-address write path succeeds on every supported platform
+
+`ktalk config set base-url <url>` SHALL complete successfully on every supported platform, with
+the same observable outcomes: the value passes the same form validation, the previous value is
+replaced wholesale, the command exits successfully, and `ktalk config show` reads the value back.
+On a platform where POSIX permission attributes are not expressible (native Windows), that
+platform difference SHALL NOT abort the write or leave a half-written file. On POSIX nothing
+changes: a symlinked config path or parent SHALL continue to be refused before any write.
+
+#### Scenario: `ktalk config set base-url` succeeds on native Windows
+
+- **WHEN** the command runs on native Windows with a valid URL, against a missing or an already
+  written `config.toml`
+- **THEN** the command SHALL exit successfully and `ktalk config show` SHALL read back the
+  written value — on a rewrite, only the new value, with no trace of the previous one
+
+#### Scenario: Form validation of the URL does not change with the platform
+
+- **WHEN** `ktalk config set base-url` is given a value failing form validation (not an absolute
+  http(s) URL, control characters) on native Windows
+- **THEN** the rejection SHALL be the same as on POSIX
+
+#### Scenario: POSIX symlink refusal on the config write path is unchanged
+
+- **WHEN** on POSIX the config path or its parent is an existing symlink
+- **THEN** the write SHALL be refused before anything is created, and nothing SHALL be written
+  through the link
 
 ### Requirement: No `KTALK_*` environment variable and no `.env` file are read for configuration
 

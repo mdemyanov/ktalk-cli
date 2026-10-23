@@ -14,6 +14,7 @@ title: Требования
 | [Наблюдаемость момента последней синхронизации реестра](registry-sync-observability.md) | Production | Draft |
 | [Обнаружимость подмены транскрипта под конкуренцией](transcript-identity-observability.md) | Production | Draft |
 | [Полное перечисление недостающих полей и сводная диагностика окружения](cli-diagnostics-completeness.md) | Production | Draft |
+| [Авторизация и конфигурация на родной Windows](2026-10-23-windows-native-auth.md) | Production | Draft |
 | [Плагин ktalk в произвольном проекте](ktalk-plugin.md) | Pilot | Draft |
 | [Онбординг плагина ktalk](ktalk-plugin-onboarding.md) | — | Переехало в `ktalk-plugin` |
 | [Промт-поверхность плагина ktalk](ktalk-plugin-meetings.md) | — | Переехало в `ktalk-plugin` |
