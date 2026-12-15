@@ -46,7 +46,8 @@ _LEGACY_VARS = (
     "KTALK_TOKEN_FILE",
 )
 
-_FILE_TOKEN = "FILEtoken00000000001a"
+# ADR-029 (FR-1): значение файла — PAT-формы; session-форма отставная.
+_FILE_TOKEN = "talkusr.FILEtoken00000000001a"
 
 
 def _clear_legacy_env(monkeypatch):
@@ -336,7 +337,10 @@ def test_ac9_working_ritual_succeeds_despite_superseded_variable(
 
     assert rc == 0
     request = httpx_mock.get_requests()[0]
-    assert request.url.params["sessionToken"] == _FILE_TOKEN
+    # ADR-029 Д3 (FR-2): credential — заголовок X-Auth-Token, query-параметра
+    # с секретом больше нет; значение по-прежнему из ФАЙЛА, не из переменной.
+    assert request.headers.get("X-Auth-Token") == _FILE_TOKEN
+    assert "sessionToken" not in str(request.url)
     assert "envtoken9999999999999" not in captured.out + captured.err
 
 

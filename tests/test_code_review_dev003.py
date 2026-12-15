@@ -101,7 +101,7 @@ def test_finding2_future_last_synced_does_not_silently_report_success(
         "KTALK_TOKEN_FILE",
     ):
         monkeypatch.delenv(name, raising=False)
-    write_token("FILEtoken00000000001a")
+    write_token("talkusr.FILEtoken00000000001a")
     root = Path(os.environ["XDG_CONFIG_HOME"]) / "ktalk-mcp"
     root.mkdir(parents=True, exist_ok=True)
     (root / "config.toml").write_text(
@@ -190,7 +190,7 @@ def test_finding5_auth_status_prints_legacy_notice_once(monkeypatch, tmp_path, c
     from ktalk_cli.token_file import write_token
 
     monkeypatch.setenv("KTALK_SESSION_TOKEN", "legacy-value-should-not-leak-anywhere")
-    write_token("FILEtoken00000000001a")
+    write_token("talkusr.FILEtoken00000000001a")
     root = Path(os.environ["XDG_CONFIG_HOME"]) / "ktalk-mcp"
     root.mkdir(parents=True, exist_ok=True)
     (root / "config.toml").write_text(
@@ -248,13 +248,13 @@ def test_finding7_symlinked_tmp_path_is_not_followed(tmp_path, monkeypatch):
     os.symlink(evil_target, tmp_name)
     assert tmp_name.is_symlink()
 
-    write_token("SYMLINKtoken0000000001")
+    write_token("talkusr.SYMLINKtoken0000000001")
 
     assert not evil_target.exists(), "запись не должна была пройти через симлинк"
     assert not tmp_name.is_symlink(), "симлинк на месте .tmp должен быть уничтожен, не сохранён"
     final = token_path()
     assert final.is_file() and not final.is_symlink()
-    assert final.read_text(encoding="utf-8") == "SYMLINKtoken0000000001"
+    assert final.read_text(encoding="utf-8") == "talkusr.SYMLINKtoken0000000001"
 
 
 def test_finding7_leftover_regular_tmp_file_does_not_block_write(tmp_path, monkeypatch):
@@ -268,9 +268,9 @@ def test_finding7_leftover_regular_tmp_file_does_not_block_write(tmp_path, monke
     target_dir.mkdir(mode=0o700)
     (target_dir / "token.tmp").write_text("leftover", encoding="utf-8")
 
-    write_token("REGULARtoken00000000001")
+    write_token("talkusr.REGULARtoken00000000001")
 
-    assert token_path().read_text(encoding="utf-8") == "REGULARtoken00000000001"
+    assert token_path().read_text(encoding="utf-8") == "talkusr.REGULARtoken00000000001"
 
 
 # --- Находка 8: export KEY=value в .env -------------------------------------------

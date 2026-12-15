@@ -23,7 +23,10 @@ async def test_list_recordings(httpx_mock: HTTPXMock, base_url, session_token):
 
     assert result == response_data
     request = httpx_mock.get_request()
-    assert "sessionToken=test-session-token" in str(request.url)
+    # ADR-029 Д3 (FR-2): credential — заголовок X-Auth-Token, query-параметра
+    # с секретом нет (адаптация: раньше здесь проверялся `sessionToken=...`).
+    assert request.headers.get("X-Auth-Token") == session_token
+    assert "sessionToken" not in str(request.url)
     assert "/api/recordings?" in str(request.url)
 
 
@@ -112,8 +115,10 @@ async def test_error_401(httpx_mock: HTTPXMock, base_url, session_token):
 
     from ktalk_cli.client import KTalkAuthError, KTalkClient
 
+    # ADR-029 Д1/Д9: текст 401 PAT-нейтрален — «истёк или отозван» и путь
+    # выпуска нового ключа (адаптация: раньше матч был «Токен сессии истёк»).
     async with KTalkClient(base_url=base_url, session_token=session_token) as client:
-        with pytest.raises(KTalkAuthError, match="Токен сессии истёк"):
+        with pytest.raises(KTalkAuthError, match="истёк"):
             await client.list_recordings()
 
 
@@ -160,21 +165,23 @@ async def test_get_recording_quotes_path_traversal_in_key(
         await client.get_recording("../admin")
 
     request = httpx_mock.get_request()
-    assert request.url.raw_path == b"/api/recordings/..%2Fadmin?sessionToken=test-session-token"
+    # ADR-029 Д3: query-параметра с секретом нет — raw_path без query-хвоста.
+    assert request.url.raw_path == b"/api/recordings/..%2Fadmin"
+    assert request.headers.get("X-Auth-Token") == session_token
 
 
-async def test_get_chat_messages_quotes_conference_key(
+async def test_get_chat_messages_refuses_before_network_under_pat(
     httpx_mock: HTTPXMock, base_url, session_token
 ):
-    """Тот же класс дефекта (SEC-001) в `_fetch_chat_messages` — путь строился f-строкой
-    без квотирования `conference_key`."""
-    httpx_mock.add_response(json={"messages": []})
-
-    from ktalk_cli.client import KTalkClient
+    """ADR-029 Д5 (FR-4, адаптация): под PAT семейство conferencesHistory
+    недоступно — `get_chat_messages` отказывает управляемо на входе оркестрации,
+    до любых подзапросов; ручная сборка пути `.../chat/messages` (и с ней предмет
+    прежнего SEC-001 теста квотирования) удалена как мёртвый код."""
+    from ktalk_cli.client import KTalkClient, OperationNotAvailableError
 
     async with KTalkClient(base_url=base_url, session_token=session_token) as client:
-        await client.get_chat_messages(conference_key="../secret", channel="general")
+        with pytest.raises(OperationNotAvailableError) as exc_info:
+            await client.get_chat_messages(conference_key="../secret", channel="general")
 
-    request = httpx_mock.get_request()
-    assert b"..%2Fsecret" in request.url.raw_path
-    assert b"/api/conferencesHistory/..%2Fsecret/chat/messages" in request.url.raw_path
+    assert "общения чата" in str(exc_info.value)
+    assert httpx_mock.get_requests() == []

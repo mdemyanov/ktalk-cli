@@ -33,16 +33,25 @@ class KTalkError(Exception):
 
 
 class KTalkAuthError(KTalkError):
-    """Session token or personal API key expired or invalid."""
+    """Token expired, revoked or invalid."""
 
 
 class KTalkScopeError(KTalkAuthError):
-    """API key valid, but lacks the required scope for the operation."""
+    """Credential valid, but lacks the required scope for the operation."""
 
 
 class KTalkWriteAuthMismatchError(KTalkAuthError):
     """401/403 на операции, credential которой в ту же секунду подтверждён рабочим
     независимой проверкой (ADR-008) — обновление токена не помогает."""
+
+
+class KTalkRateLimitError(KTalkError):
+    """HTTP 429: превышен лимит запросов PAT (ADR-029 Д8, NFR-1).
+
+    Лимит — 50 запросов в минуту на пользователя, общий по всем его токенам
+    (PAT-спека); 429 — штатный ответ при превышении, не дефект. Код ответа —
+    атрибут `status_code` (паттерн ADR-008 §2), читает его retry-конвейер
+    `pagination.py` без парсинга текста."""
 
 
 class KTalkNotFoundError(KTalkError):
@@ -53,9 +62,10 @@ class OperationNotAvailableError(KTalkError):
     """Operation has no endpoint profile for the currently active auth mode."""
 
 
-def _auth_error(message: str, status_code: int, cls: type[KTalkAuthError] = KTalkAuthError):
+def _auth_error(message: str, status_code: int, cls: type[KTalkError] = KTalkAuthError):
     """ADR-008 §2: код ответа — отдельный атрибут исключения (`status_code`), читает
-    его `_status_hint` в `contour_diagnostics.py` без парсинга текста сообщения."""
+    его `_status_hint` в `contour_diagnostics.py` и retry-конвейер `pagination.py`
+    без парсинга текста сообщения."""
     exc = cls(message)
     exc.status_code = status_code
     return exc
@@ -63,8 +73,9 @@ def _auth_error(message: str, status_code: int, cls: type[KTalkAuthError] = KTal
 
 def classify_response(response: object) -> None:
     """Вынесено из `KTalkClient._classify` (гейт C13) — не зависит от `self`, только
-    от статус-кода. ADR-025: единственный оставшийся режим — сессия, `mode`/
-    `required_scope` сняты из сигнатуры (scope — понятие ключа, у сессии его нет).
+    от статус-кода. ADR-025: `mode`/`required_scope` сняты из сигнатуры; ADR-029:
+    тексты PAT-нейтральны, 401 называет единственный путь починки (выпуск ключа),
+    429 — именованный `KTalkRateLimitError` с атрибутом `status_code` (Д8).
     ADR-008: код ответа — атрибут `status_code` на исключении, читает
     `contour_diagnostics._status_hint`."""
     status = response.status_code  # type: ignore[attr-defined]
@@ -73,19 +84,33 @@ def classify_response(response: object) -> None:
 
         raise _auth_error(
             _with_legacy_notice(
-                "Токен сессии истёк или невалиден. Обновите его: "
-                "`ktalk token set -` (см. README)."
+                "Токен истёк или отозван. Единственный путь починки — выпустить "
+                "новый персональный токен доступа: Настройки Толка → раздел "
+                "«API ключи» → «Выпустить ключ», затем `ktalk token set -` "
+                "(см. README)."
             ),
             401,
         )
     if status == 403:
-        # У сессионного токена нет понятия scope, но 403 — это не 401. ADR-003
-        # развела коды по смыслу (истёк vs. запрещён), ADR-025 убрала второй,
-        # ключевой, силуэт того же кода — остался один текст.
+        # 403 — это не 401. ADR-003 развела коды по смыслу (истёк vs. запрещён),
+        # ADR-025 убрала второй силуэт того же кода; разведение сохраняется и под
+        # PAT (Д9): 403 не повод объявлять токен мёртвым.
         raise _auth_error(
-            "Доступ запрещён: у текущей сессии нет прав на эту операцию. "
+            "Доступ запрещён: у текущего токена нет прав на эту операцию. "
             "Токен при этом рабочий — обновлять его не нужно.",
             403,
+        )
+    if status == 429:
+        # Д8 (NFR-1): лимит 50 запросов/мин на пользователя — факт PAT-спеки,
+        # не изобретённое число; оба числа названы в тексте (их читает статус
+        # прогона при исчерпании повторов).
+        raise _auth_error(
+            "Превышен лимит запросов (HTTP 429): 50 запросов в минуту на "
+            "пользователя, общий по всем его токенам (PAT). Конвейер sync "
+            "повторяет запрос с паузой; разовые команды получают эту ошибку "
+            "сразу.",
+            429,
+            KTalkRateLimitError,
         )
     if status == 404:
         raise KTalkNotFoundError("Ресурс не найден.")
@@ -109,12 +134,14 @@ class AuthContext:
             return AuthContext(session_token)
         # ADR-027: тот же текст отказа, что `Settings.auth_credential` (FR-E —
         # только инструкция, переменная окружения больше не предлагается).
+        # ADR-029 Д2: путь починки — выпуск PAT (Настройки Толка → «API ключи»).
         from ktalk_cli.config import _with_legacy_notice
 
         raise KTalkConfigError(
             _with_legacy_notice(
-                "Сессионный токен не задан: файла токена нет. Выполните "
-                "`ktalk token set -` (см. README)."
+                "Токен не задан: файла токена нет. Выпустите персональный токен "
+                "доступа (Настройки Толка → раздел «API ключи» → «Выпустить "
+                "ключ») и выполните `ktalk token set -` (см. README)."
             )
         )
 
@@ -160,10 +187,12 @@ def normalize_list_apikey(raw: dict) -> NormalizedPage:
 
 @dataclass
 class AuthStatus:
-    """Результат диагностики сессионного токена (FR-11, ADR-025 п.3).
+    """Результат диагностики токена (FR-11, ADR-025 п.3; ADR-029 Д9).
 
-    `scopes`/`expired_at` сняты — понятия ключа, у сессии их нет; постоянный
-    `null` неотличим от «пока не реализовано» (ADR-025 «Альтернативы»)."""
+    `scopes`/`expired_at` сняты — понятия ключа, у PAT их нет; постоянный
+    `null` неотличим от «пока не реализовано» (ADR-025 «Альтернативы»). Поле
+    `sessionExpiresAt` не заводится и в 5.0.0: для PAT оно null навсегда,
+    факт читается из `note` (Д9)."""
 
     alive: bool
     note: str | None

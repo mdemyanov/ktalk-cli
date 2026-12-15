@@ -67,7 +67,7 @@ def _write_file_config(base_url: str = "https://test.ktalk.ru") -> None:
 
     from ktalk_cli.token_file import write_token
 
-    write_token("FILEtoken00000000001a")
+    write_token("talkusr.FILEtoken00000000001a")
     root = Path(os.environ["XDG_CONFIG_HOME"]) / "ktalk-mcp"
     root.mkdir(parents=True, exist_ok=True)
     (root / "config.toml").write_text(
@@ -431,7 +431,7 @@ def test_dev008_status_control_body_matrix_prints_diagnostically_useful_text(
 
     if control_ok:
         # ADR-008: контроль в порядке -> отдельное сообщение, не "Токен истёк"/"Доступ запрещён".
-        assert "Токен сессии истёк" not in err
+        assert "истёк" not in err  # ADR-029 Д1: прежний литерал снят вместе с режимом
         assert "Доступ запрещён" not in err
         assert "ADR-008" in err
         assert "Контрольный вызов" not in err  # контроль не падал — нечего показывать
@@ -442,7 +442,7 @@ def test_dev008_status_control_body_matrix_prints_diagnostically_useful_text(
         assert "тоже упал" in err
         assert "KTalkAuthError" in err
         if status_code == 401:
-            assert "Токен сессии истёк" in err
+            assert "истёк" in err  # ADR-029 Д1: текст 401 PAT-нейтрален
         else:
             assert "Доступ запрещён" in err
 
@@ -511,5 +511,5 @@ def test_cli_create_meeting_confirm_401_with_working_control_prints_adr008_messa
     captured = capsys.readouterr()
     assert "KTalkWriteAuthMismatchError" not in captured.err  # сообщение, не имя класса
     assert "ADR-008" in captured.err
-    assert "Токен сессии истёк" not in captured.err
+    assert "истёк" not in captured.err
     assert "тело ответа от /api/calendar" in captured.err

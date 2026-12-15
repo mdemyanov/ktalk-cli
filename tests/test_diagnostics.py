@@ -112,10 +112,11 @@ async def test_ac_fr5_3_unparseable_error_body_still_readable_message(
 async def test_ac_fr11_3_auth_status_session_mode_real_probe_not_fake(
     httpx_mock: HTTPXMock, base_url
 ):
-    """AC FR-11/3: session-режим -> честный ответ, но проверка — реальный сетевой
-    запрос (list_recordings(top=1)), а не имитация без обращения к сети. ADR-025:
-    `AuthStatus.scopes` удалён из DTO — ассерт на нём снят, не заменён `AttributeError`."""
-    httpx_mock.add_response(json={"recordings": []})
+    """AC FR-11/3: честный ответ, но проверка — реальный сетевой запрос, а не
+    имитация без обращения к сети. ADR-025: `AuthStatus.scopes` удалён из DTO —
+    ассерт на нём снят, не заменён `AttributeError`. ADR-029 Д9 (NFR-2,
+    адаптация): пробная операция — `GET /api/Users/profile`."""
+    httpx_mock.add_response(json={"login": "probe-user"})
 
     from ktalk_cli.client import KTalkClient
 
@@ -123,10 +124,10 @@ async def test_ac_fr11_3_auth_status_session_mode_real_probe_not_fake(
         status = await client.get_auth_status()
 
     assert status.alive is True
-    assert status.note  # явно объясняет отсутствие scope/expiredAt для сессии
+    assert status.note  # явно объясняет, что срок PAT из API не читается
     request = httpx_mock.get_request()
     assert request is not None
-    assert "/api/recordings" in str(request.url)
+    assert "/api/Users/profile" in str(request.url)
 
 
 async def test_auth_status_network_error_is_not_reported_as_dead_key(

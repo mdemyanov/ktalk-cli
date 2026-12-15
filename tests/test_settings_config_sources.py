@@ -125,7 +125,8 @@ def test_ac4_dotenv_in_cwd_is_not_read_for_any_value(monkeypatch, tmp_path):
     from ktalk_cli.config import KTalkConfigError, Settings
 
     settings = Settings()
-    assert settings.ktalk_session_token is None
+    # ADR-029 Д1: поле переименовано ktalk_session_token -> ktalk_token.
+    assert settings.ktalk_token is None
     assert settings.ktalk_base_url is None
     with pytest.raises(KTalkConfigError):
         _ = settings.auth_credential
@@ -137,7 +138,7 @@ def test_ac4_dotenv_value_does_not_override_token_file(monkeypatch, tmp_path):
     _clear_legacy_env(monkeypatch)
     from ktalk_cli.token_file import write_token
 
-    write_token("FILEtoken00000000001a")
+    write_token("talkusr.FILEtoken00000000001a")
     (tmp_path / ".env").write_text(
         "=".join(["KTALK_SESSION_TOKEN", "dotenvtoken0000002"]) + "\n",
         encoding="utf-8",
@@ -146,7 +147,7 @@ def test_ac4_dotenv_value_does_not_override_token_file(monkeypatch, tmp_path):
 
     from ktalk_cli.config import Settings
 
-    assert Settings().auth_credential == "FILEtoken00000000001a"
+    assert Settings().auth_credential == "talkusr.FILEtoken00000000001a"
 
 
 # --- AC-5: XDG_CONFIG_HOME — платформенная конвенция, читается как и раньше ------

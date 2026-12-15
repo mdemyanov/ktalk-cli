@@ -28,7 +28,8 @@ from pathlib import Path
 
 import pytest
 
-TOKEN = "HandwrittenTokenValue01"  # ^[A-Za-z0-9]{16,64}$
+# ADR-029 (FR-1): PAT-форма `talkusr.` + 16-60 букв/цифр; синтетическая фикстура.
+TOKEN = "talkusr.HandwrittenTokenValue01"
 JUNK = "junk from stale clipboard {json} 12345"  # форме токена не соответствует
 TMP_SUFFIX = ".tmp"
 
@@ -176,7 +177,9 @@ def test_ac_fr49_4_open_temp_exclusive_without_o_nofollow_attribute_does_not_rai
 # --- FR-50: `ktalk token set -` на родной Windows ---------------------------------
 
 
-@pytest.mark.parametrize("value", ["a" * 16, "a" * 64], ids=["min-16", "max-64"])
+@pytest.mark.parametrize(
+    "value", ["talkusr." + "a" * 16, "talkusr." + "a" * 60], ids=["min-tail-16", "max-tail-60"]
+)
 def test_ac_fr50_1_token_write_succeeds_on_native_windows(value, tmp_path, monkeypatch):
     _native_windows(monkeypatch)
     from ktalk_cli.token_file import token_path, write_token

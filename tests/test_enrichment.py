@@ -105,13 +105,17 @@ def test_map_participants_named_user_matches_participants_from_api_schema():
     assert result == [{"ktalk_id": "u1", "name": "Иванов Пётр"}]
 
 
+@pytest.mark.httpx_mock(assert_all_responses_were_requested=False)
 async def test_ac_fr8_3_dual_source_merge_dedups_and_flags_incomplete(
     httpx_mock: HTTPXMock, base_url
 ):
-    """Решение открытого вопроса BA (ADR-003-spec): get_full_participants в session-режиме
-    объединяет get_recording (participants[]) и get_conference (artifacts.participants) по
-    уникальному участнику, не строгое подмножество друг друга. Если объединение всё равно
-    короче participantsCount -> явный флаг incomplete=True, без тихого укорачивания.
+    """Решение открытого вопроса BA (ADR-003-spec), ADR-029 Д7 (FR-6, адаптация):
+    conference-источник под PAT недоступен (Д5 — управляемый отказ до сети),
+    оркестрация переживает это — участники recording-источника, явный
+    `incomplete=True` (9 < participantsCount=12), без тихого укорачивания и без
+    ошибки. Ответ конференции регистрируется как задокументированная форма, но
+    не запрашивается — отказ приходит до сети; дедупликация МЕЖДУ источниками
+    остаётся предметом merge-семантики (`merge_participants`), сам флаг — здесь.
     Боевая проверка реального случая >10 участников — отдельно, ручная (см. at-design.md)."""
     from ktalk_cli.client import KTalkClient
 
@@ -119,7 +123,7 @@ async def test_ac_fr8_3_dual_source_merge_dedups_and_flags_incomplete(
     conference = _fixture_json("conference-history-session-oversized.json")
     assert detail["participantsCount"] == 12
     httpx_mock.add_response(json=detail)
-    httpx_mock.add_response(json=conference)
+    httpx_mock.add_response(json=conference)  # незапрошенный: отказ Д5 до сети
 
     async with KTalkClient(base_url=base_url, session_token="sess-1") as client:
         result = await client.get_full_participants("REC-BIG")
@@ -127,11 +131,11 @@ async def test_ac_fr8_3_dual_source_merge_dedups_and_flags_incomplete(
     participants = result["participants"]
     ids = [p.get("ktalk_id") or p.get("anonymous_id") for p in participants]
 
-    assert len(ids) == len(set(ids))  # без дублей между источниками
-    # detail: u1..u9 (9 именованных). conference: u5..u10 (6 именованных, 5 общих с
-    # detail + u10 новый) + anon-1. Объединение: u1..u10 (10) + anon-1 (1) = 11 уникальных.
-    assert len(ids) == 11
-    assert result["incomplete"] is True  # 11 < participantsCount=12
+    assert len(ids) == len(set(ids))  # без дублей внутри источника
+    # detail: u1..u9 (9 именованных). conference-источник отказан (Д5) —
+    # объединение одного источника: 9 уникальных.
+    assert len(ids) == 9
+    assert result["incomplete"] is True  # 9 < participantsCount=12 — счётчик честен
 
 
 async def test_enrich_batch_partial_failure_does_not_abort_others(
@@ -145,15 +149,12 @@ async def test_enrich_batch_partial_failure_does_not_abort_others(
     record_fail = {"id": "R-FAIL", "participantsCount": 3, "participants": [{}]}
     record_ok = {"id": "R-OK", "participantsCount": 3, "participants": [{}]}
 
-    # Dev-фикс стаба: session-режим всегда добавляет ?sessionToken=... ко всем запросам
-    # (архитектура клиента, ADR-003) — точный `url=` матчер pytest_httpx требует
-    # ПОЛНОГО совпадения query-строки, иначе матч не срабатывает никогда независимо
-    # от реализации (root cause подтверждён systematic-debugging, см. отчёт Dev).
+    # ADR-029 Д3 (FR-2, адаптация): query-параметра с секретом больше нет —
+    # точные `url=` матчеры pytest_httpx требуют ПОЛНОГО совпадения query-строки,
+    # поэтому прежние `?sessionToken=sess-1` в матчерах сняты вместе с транспортом.
+    httpx_mock.add_response(url=f"{base_url}/api/recordings/R-FAIL", status_code=500)
     httpx_mock.add_response(
-        url=f"{base_url}/api/recordings/R-FAIL?sessionToken=sess-1", status_code=500
-    )
-    httpx_mock.add_response(
-        url=f"{base_url}/api/recordings/R-OK?sessionToken=sess-1",
+        url=f"{base_url}/api/recordings/R-OK",
         json={
             "id": "R-OK", "participantsCount": 3,
             "participants": [

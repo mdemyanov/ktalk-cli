@@ -93,7 +93,7 @@ class Settings(BaseSettings):
     одного поля — `settings_customise_sources` возвращает только
     `(init_settings,)`, а `env_file` из `model_config` снят тем же решением.
     Источники значений — файлы, записанные собственными командами пакета:
-    session-токен — файл токена (`ktalk token set`), адрес стенда —
+    токен (PAT) — файл токена (`ktalk token set`), адрес стенда —
     `config.toml` (`ktalk config set base-url`), оба подставляются
     `model_validator`'ами ниже.
 
@@ -102,7 +102,7 @@ class Settings(BaseSettings):
     (FR-E); текст отказа дополняется `legacy_config_notice`, если обнаружены
     заданные, но больше не читаемые переменные (FR-D).
 
-    NFR-5 / security review (SEC-001): `ktalk_session_token` объявлен
+    NFR-5 / security review (SEC-001): `ktalk_token` объявлен
     `Field(repr=False)` — pydantic по умолчанию печатает значения ВСЕХ полей
     в `repr(settings)`/`str(settings)` (в отличие от `AuthContext`, который уже
     маскирует себя явно), а это ровно тот текст, что мог бы случайно попасть в
@@ -110,7 +110,7 @@ class Settings(BaseSettings):
     """
 
     ktalk_base_url: str | None = None
-    ktalk_session_token: str | None = Field(default=None, repr=False)
+    ktalk_token: str | None = Field(default=None, repr=False)
 
     model_config = SettingsConfigDict()
 
@@ -130,21 +130,21 @@ class Settings(BaseSettings):
 
     @model_validator(mode="after")
     def _fall_back_to_token_file(self) -> "Settings":
-        """Источник сессии — файл `~/.config/ktalk-mcp/token` (token_file.py).
+        """Источник токена — файл `~/.config/ktalk-mcp/token` (token_file.py).
 
         Подставляется здесь, а не в `.auth_credential`, чтобы у файла была
         ровно одна точка входа в модель: всё остальное (`auth_credential`,
         барьер маскирования `redact_secrets`) продолжает читать одно поле и о
         существовании файла не знает. Явный kwargs (в проде не используется)
-        сильнее файла.
-        """
-        if self.ktalk_session_token:
+        сильнее файла. Значение файла — PAT (ADR-029): отставная session-форма
+        читается как «пригодного значения нет» (Д2)."""
+        if self.ktalk_token:
             return self
         from ktalk_cli.token_file import read_token
 
         token = read_token()
         if token:
-            object.__setattr__(self, "ktalk_session_token", token)
+            object.__setattr__(self, "ktalk_token", token)
         return self
 
     @model_validator(mode="after")
@@ -162,12 +162,13 @@ class Settings(BaseSettings):
 
     @property
     def auth_credential(self) -> str:
-        if self.ktalk_session_token:
-            return self.ktalk_session_token
+        if self.ktalk_token:
+            return self.ktalk_token
         raise KTalkConfigError(
             _with_legacy_notice(
-                "Сессионный токен не задан: файла токена нет. Выполните "
-                "`ktalk token set -` (см. README)."
+                "Токен не задан: файла токена нет. Выпустите персональный токен "
+                "доступа (Настройки Толка → раздел «API ключи» → «Выпустить "
+                "ключ») и выполните `ktalk token set -` (см. README)."
             )
         )
 
@@ -261,8 +262,8 @@ def redact_secrets(text: str) -> str:
         settings = Settings()
     except Exception:  # noqa: BLE001 - барьер не должен сам стать новым источником отказа
         settings = None
-    if settings is not None and settings.ktalk_session_token:
-        text = text.replace(settings.ktalk_session_token, "***REDACTED***")
+    if settings is not None and settings.ktalk_token:
+        text = text.replace(settings.ktalk_token, "***REDACTED***")
     for name in _LEGACY_VARS:
         value = os.environ.get(name)
         if value:

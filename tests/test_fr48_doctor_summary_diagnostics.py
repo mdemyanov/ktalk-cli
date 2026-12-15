@@ -171,7 +171,7 @@ def test_fr48_5_malformed_host_config_is_genuine_failure_named_by_cause(
     from ktalk_cli.cli import main
     from ktalk_cli.token_file import write_token
 
-    write_token("okDOCTORtoken0123456")
+    write_token("talkusr.okDOCTORtoken0123456")
 
     rc = main(["doctor", "--json"])
     data = json.loads(capsys.readouterr().out)
@@ -192,7 +192,7 @@ def test_fr48_6_expect_min_version_unmet_is_failure(
     from ktalk_cli.cli import main
     from ktalk_cli.token_file import write_token
 
-    write_token("okDOCTORtoken0123456")
+    write_token("talkusr.okDOCTORtoken0123456")
 
     rc = main(["doctor", "--json", "--expect-min-version", "999.0.0"])
     data = json.loads(capsys.readouterr().out)
@@ -402,7 +402,7 @@ def test_fr48_14_found_host_config_path_agrees_with_config_show(
     from ktalk_cli.cli import main
     from ktalk_cli.token_file import write_token
 
-    write_token("okDOCTORtoken0123456")
+    write_token("talkusr.okDOCTORtoken0123456")
 
     main(["doctor", "--json"])
     doctor_data = json.loads(capsys.readouterr().out)

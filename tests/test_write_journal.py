@@ -40,7 +40,7 @@ def _run(argv, monkeypatch=None):
         # ADR-027: env-сетап снят — рабочая конфигурация пишется файлами.
         # Секретное значение кладётся в ФАЙЛ токена (не переменную): предмет
         # тестов журнала — отсутствие секрета в записях — сохранён на том же
-        # значении, ветка `settings.ktalk_session_token` в `redact_secrets`
+        # значении, ветка `settings.ktalk_token` в `redact_secrets`; форма — PAT (ADR-029)
         # по-прежнему упражняется.
         for name in ("KTALK_SESSION_TOKEN", "KTALK_PERSONAL_API_KEY", "KTALK_REGISTRY_DB",
                      "KTALK_BASE_URL", "KTALK_TOKEN_FILE"):
@@ -51,7 +51,7 @@ def _run(argv, monkeypatch=None):
         root = Path(os.environ["XDG_CONFIG_HOME"]) / "ktalk-mcp"
         root.mkdir(parents=True, exist_ok=True)
         token = root / "token"
-        token.write_text("supersecretsessionvalue01", encoding="utf-8")
+        token.write_text("talkusr.supersecretsessionvalue01", encoding="utf-8")
         token.chmod(0o600)
         (root / "config.toml").write_text(
             'schema_version = 1\n\n[talk]\nbase_url = "https://test.ktalk.ru"\n',

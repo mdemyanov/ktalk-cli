@@ -205,16 +205,18 @@ async def test_create_meeting_logs_4xx_body_without_changing_user_message(
     assert "устройство роутинга: путь не смаршрутизирован" in caplog.text
 
 
-# --- ADR-009 §6: заголовки вместо query на мутирующей операции session-режима ----------
+# --- Мутирующий POST под PAT: тот же транспорт, что read-пути (ADR-029 Д3) ------------
 
 
-async def test_adr009_create_meeting_sends_headers_without_session_token_in_query(
+async def test_mutating_post_carries_client_auth_header_and_clean_url(
     httpx_mock: HTTPXMock, base_url, session_token
 ):
-    """ADR-009 §6 (пересматривает ADR-008 §1): `mutating=True` -> заголовки
-    `Authorization: Session <token>` + `X-Platform: web` отправляются ВМЕСТО
-    query-параметра `sessionToken` — единственная известная рабочая
-    конфигурация (снимок DevTools)."""
+    """ADR-029 Д3 (FR-2, адаптация ADR-009 §6): credential каждого запроса,
+    включая мутирующий POST, — заголовок `X-Auth-Token` уровня клиента;
+    отдельные мутирующие заголовки прежней рабочей конфигурации
+    (`Authorization: Session`, `X-Platform`) принадлежали снятому режиму и не
+    переносятся. Гипотеза о доп. заголовке под PAT (Д4, строка 11) живым POST
+    не измерена — в код не ставится."""
     from ktalk_cli.client import KTalkClient
     from ktalk_cli.meeting_scheduling import create_meeting
 
@@ -224,18 +226,18 @@ async def test_adr009_create_meeting_sends_headers_without_session_token_in_quer
         await create_meeting(client, {"subject": "X"})
 
     request = httpx_mock.get_request()
-    assert request.headers.get("Authorization") == f"Session {session_token}"
-    assert request.headers.get("X-Platform") == "web"
+    assert request.headers.get("X-Auth-Token") == session_token
+    assert request.headers.get("Authorization") is None
     assert "sessionToken" not in request.url.params
     assert session_token not in request.url.query.decode()
 
 
-async def test_adr009_read_paths_of_same_client_keep_session_token_in_query_after_create_meeting(
+async def test_read_paths_of_same_client_carry_auth_header_after_create_meeting(
     httpx_mock: HTTPXMock, base_url, session_token
 ):
-    """ADR-009 §6 / регресс ADR-003: `copy_remove_param` над `httpx.Request` не
-    трогает `client._client.params` — read-путь того же клиента после
-    `create_meeting` по-прежнему несёт `sessionToken` в query."""
+    """ADR-029 Д3 / регресс ADR-003 (адаптация): один и тот же клиент несёт
+    один и тот же заголовок `X-Auth-Token` и на мутирующем POST, и на
+    следующем read-пути; query-параметра с секретом нет ни у одного."""
     from ktalk_cli.client import KTalkClient
     from ktalk_cli.meeting_scheduling import create_meeting
 
@@ -248,10 +250,12 @@ async def test_adr009_read_paths_of_same_client_keep_session_token_in_query_afte
 
     requests = httpx_mock.get_requests()
     assert requests[0].url.path == "/api/calendar"
+    assert requests[0].headers.get("X-Auth-Token") == session_token
     assert "sessionToken" not in requests[0].url.params
 
     assert requests[1].url.path == "/api/recordings"
-    assert requests[1].url.params.get("sessionToken") == session_token
+    assert requests[1].headers.get("X-Auth-Token") == session_token
+    assert "sessionToken" not in requests[1].url.params
 
 
 async def test_adr009_401_error_message_does_not_leak_session_token(

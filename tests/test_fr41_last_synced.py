@@ -86,7 +86,7 @@ def _run_sync(db: Path, monkeypatch, httpx_mock, capsys) -> None:
         monkeypatch.delenv(name, raising=False)
     from ktalk_cli.token_file import write_token
 
-    write_token("FILEtoken00000000001a")
+    write_token("talkusr.FILEtoken00000000001a")
     root = Path(os.environ["XDG_CONFIG_HOME"]) / "ktalk-mcp"
     root.mkdir(parents=True, exist_ok=True)
     (root / "config.toml").write_text(

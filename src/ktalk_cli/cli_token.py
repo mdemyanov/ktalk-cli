@@ -1,4 +1,4 @@
-"""`ktalk token set|status` — запись и диагностика файла session-токена.
+"""`ktalk token set|status` — запись и диагностика файла токена (PAT).
 
 Команда не печатает значение токена ни в одном режиме: маска показывает длину и
 последние символы, чтобы отличить «положил не тот токен» от «положил не туда»,
@@ -19,7 +19,7 @@ EXIT_BAD_ARGS = 2
 
 
 def register_subparsers(sub) -> None:
-    parser = sub.add_parser("token", help="Файл session-токена (см. README)")
+    parser = sub.add_parser("token", help="Файл токена — PAT (см. README)")
     actions = parser.add_subparsers(dest="token_action")
 
     p_set = actions.add_parser("set", help="Записать токен (значение или `-` для stdin)")
