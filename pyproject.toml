@@ -1,6 +1,6 @@
 [project]
 name = "ktalk-cli"
-version = "4.0.1"
+version = "5.0.0"
 description = "CLI for accessing Kontur Talk (KTalk) recordings, transcripts and summaries"
 readme = "README.md"
 license = "MIT"

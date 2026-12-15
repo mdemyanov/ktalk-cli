@@ -75,10 +75,11 @@ def test_fr42_2_personal_key_alone_error_names_key_only_as_superseded(
 async def test_fr42_3_both_set_request_carries_session_value_not_header_or_key(
     monkeypatch, httpx_mock: HTTPXMock, base_url, file_config
 ):
-    """Spec Scenario «Only the session token resolves, regardless of the legacy
-    variable» на файловом контуре (ADR-027): файл токена и снятая переменная
-    заданы одновременно -> запрос несёт `sessionToken` со значением ФАЙЛА, НЕ
-    несёт `X-Auth-Token`, значение ключа нигде не встречается (заголовки/URL).
+    """Spec Scenario «Only the file token resolves, regardless of the legacy
+    variable» на файловом контуре (ADR-027), транспорт — ADR-029 Д3 (FR-2):
+    файл токена и снятая переменная заданы одновременно -> запрос несёт
+    заголовок `X-Auth-Token` со значением ФАЙЛА, не несёт query-параметра с
+    секретом, значение ключа нигде не встречается (заголовки/URL).
     """
     monkeypatch.setenv("KTALK_PERSONAL_API_KEY", "pk-legacy-0002")
     httpx_mock.add_response(json={"recordings": []})
@@ -90,8 +91,10 @@ async def test_fr42_3_both_set_request_carries_session_value_not_header_or_key(
         await client.list_recordings()
 
     request = httpx_mock.get_request()
-    assert "sessionToken=FILEtoken00000000001a" in str(request.url)
-    assert request.headers.get("X-Auth-Token") is None
+    # FR-2/Д3: раньше здесь проверялся query `sessionToken=...` — транспорт
+    # переехал на заголовок, единственный источник значения остался файл.
+    assert request.headers.get("X-Auth-Token") == "talkusr.FILEtoken00000000001a"
+    assert "sessionToken" not in str(request.url)
     assert "pk-legacy-0002" not in str(request.url)
     assert "pk-legacy-0002" not in str(request.headers)
 

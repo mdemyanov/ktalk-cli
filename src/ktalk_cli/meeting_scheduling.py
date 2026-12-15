@@ -37,28 +37,19 @@ async def create_meeting(client: KTalkClient, body: dict) -> dict:
     `calendar_reader._fetch_segment` — сбой недокументированного пути неотличим
     от обычного auth/сетевого сбоя без контрольного вызова.
 
-    ADR-009 §6 (пересматривает ADR-008 §1): на `profile.mutating` (сегодня только
-    session-режим этой операции) заголовки `Authorization: Session <token>` +
-    `X-Platform: web` отправляются ВМЕСТО query-параметра `sessionToken`, не
-    поверх него — единственная известная рабочая конфигурация (снимок DevTools).
-    Query вырезается точечно из уже построенного `httpx.Request`
-    (`copy_remove_param`) — конструктор клиента (`client._client.params`,
-    ADR-003) не трогается, следующий read-путь того же клиента снова несёт
-    `sessionToken` в query как обычно. ГИПОТЕЗА до следующего боевого POST. Тело
-    ответа 4xx/5xx читается до классификации и прикрепляется к перехваченному
+    ADR-029 Д3: credential каждого запроса — заголовок `X-Auth-Token`
+    (уровень клиента); отдельные мутирующие заголовки прежней рабочей
+    конфигурации (`Authorization: Session`, снимок DevTools) принадлежали
+    снятому режиму и не переносятся. ГИПОТЕЗА ADR-008/Д4 строка 11 (доп.
+    заголовок для мутирующих POST под PAT) живым POST не измерена — проверка
+    только санкционированным живым POST, в код впрок не ставится. Тело ответа
+    4xx/5xx читается до классификации и прикрепляется к перехваченному
     исключению атрибутом `response_body` (обрезано до 500 символов) — переживает
     прогон независимо от конфигурации `logging`, которой в проекте нет."""
     profile = client._profile_for("create_meeting")  # noqa: SLF001
-    headers = (
-        {"Authorization": f"Session {client._auth.credential}", "X-Platform": "web"}  # noqa: SLF001
-        if profile.mutating
-        else None
-    )
     request = client._client.build_request(  # noqa: SLF001
-        "POST", profile.path_template, json=body, headers=headers
+        "POST", profile.path_template, json=body
     )
-    if profile.mutating:
-        request.url = request.url.copy_remove_param("sessionToken")
     try:
         response = await client._client.send(request)  # noqa: SLF001
     except TRANSIENT_ERRORS as exc:
@@ -84,22 +75,15 @@ async def create_meeting(client: KTalkClient, body: dict) -> dict:
 
 async def cancel_meeting(client: KTalkClient, *, id: str, reason: str = "") -> dict:
     """Ровно одна сетевая попытка `POST /api/calendar/{id}/cancel`, без retry —
-    тот же контракт, что `create_meeting` (ADR-005 п.2). Транспорт (заголовки,
-    отсутствие query) — тот же код, что `create_meeting`: `profile.mutating`
-    общий признак, не специфичный для операции. `{id}` — обязательный
+    тот же контракт, что `create_meeting` (ADR-005 п.2). Транспорт — тот же код,
+    что `create_meeting`: заголовок `X-Auth-Token` уровня клиента (Д3), без
+    отдельных мутирующих заголовков снятого режима. `{id}` — обязательный
     `quote_path_param` (Ф-56): `+`/`/`/`=` меняют путь без квотирования."""
     profile = client._profile_for("cancel_meeting")  # noqa: SLF001
     path = profile.path_template.format(id=quote_path_param(id))
-    headers = (
-        {"Authorization": f"Session {client._auth.credential}", "X-Platform": "web"}  # noqa: SLF001
-        if profile.mutating
-        else None
-    )
     request = client._client.build_request(  # noqa: SLF001
-        "POST", path, json={"reason": reason}, headers=headers
+        "POST", path, json={"reason": reason}
     )
-    if profile.mutating:
-        request.url = request.url.copy_remove_param("sessionToken")
     try:
         response = await client._client.send(request)  # noqa: SLF001
     except TRANSIENT_ERRORS as exc:

@@ -43,7 +43,7 @@ def test_write_token_refuses_symlinked_parent_directory(tmp_path):
     from ktalk_cli.token_file import write_token
 
     with pytest.raises((ValueError, OSError)):
-        write_token("A" * 20)
+        write_token("talkusr." + "A" * 20)
 
     assert list(real_target.iterdir()) == []
 
@@ -53,9 +53,9 @@ def test_write_token_normal_path_still_works_without_symlink():
     добавления guard'а."""
     from ktalk_cli.token_file import read_token, write_token
 
-    write_token("B" * 20)
+    write_token("talkusr." + "B" * 20)
 
-    assert read_token() == "B" * 20
+    assert read_token() == "talkusr." + "B" * 20
 
 
 def test_write_base_url_normal_path_still_works_without_symlink():

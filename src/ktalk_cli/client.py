@@ -1,5 +1,5 @@
-"""Async HTTP client for KTalk API — профиль эндпоинтов, диагностика 401/403,
-диагностика токена (ADR-025: единственный режим — сессионный токен).
+"""Async HTTP client for KTalk API — профиль эндпоинтов, диагностика 401/403/429,
+диагностика токена (ADR-029: единственный режим — персональный токен доступа, PAT).
 
 Таблица профиля/DTO/нормализаторы вынесены в `ktalk_cli.auth` (гейт C13); публичные
 имена, которые тесты и остальной код ожидают именно из `ktalk_cli.client`
@@ -20,6 +20,7 @@ from ktalk_cli.auth import (  # noqa: F401 - реэкспорт публично
     KTalkAuthError,
     KTalkError,
     KTalkNotFoundError,
+    KTalkRateLimitError,
     KTalkScopeError,
     KTalkWriteAuthMismatchError,
     OperationNotAvailableError,
@@ -42,8 +43,12 @@ class KTalkClient:
         async with KTalkClient(base_url, session_token=...) as client:
             recordings = await client.list_recordings()
 
-    ADR-025: единственный транспорт credential — query-параметр `sessionToken`,
-    настраивается один раз при конструировании, не проверяется на каждый запрос.
+    ADR-029 (Д3): единственный транспорт credential — заголовок `X-Auth-Token`
+    со значением целиком (префикс `talkusr.` входит), настраивается один раз при
+    конструировании, не проверяется на каждый запрос. Query-параметра с секретом
+    больше нет: он попадал в URL и серверные логи, заголовок этот канал снимает.
+    Заголовок уровня клиента применяется к каждому запросу — включая потоковое
+    скачивание и пробу живости.
     """
 
     def __init__(
@@ -52,16 +57,16 @@ class KTalkClient:
         session_token: str | None = None,
     ) -> None:
         self._auth = AuthContext.resolve(session_token=session_token)
-        # Авторизация в этом клиенте — только query-параметр (ADR-025), cookie-jar
-        # нигде не читается. Без явной зачистки httpx.AsyncClient по умолчанию копит
-        # Set-Cookie между запросами одного инстанса (httpx не даёт конструктору
-        # флага "без cookie" — `cookies=` принимает jar/dict, не bool) — контрольный
-        # вызов ADR-004/diagnose_undocumented_failure после проваленного мутирующего
-        # POST унаследовал бы cookie именно этого провала (DEV-007), теряя
-        # независимость диагностики от отказа, который она проверяет.
+        # Авторизация в этом клиенте — только заголовок `X-Auth-Token` (Д3),
+        # cookie-jar нигде не читается. Без явной зачистки httpx.AsyncClient по
+        # умолчанию копит Set-Cookie между запросами одного инстанса (httpx не даёт
+        # конструктору флага "без cookie" — `cookies=` принимает jar/dict, не bool) —
+        # контрольный вызов ADR-004/diagnose_undocumented_failure после проваленного
+        # мутирующего POST унаследовал бы cookie именно этого провала (DEV-007),
+        # теряя независимость диагностики от отказа, который она проверяет.
         self._client = httpx.AsyncClient(
             base_url=base_url,
-            params={"sessionToken": self._auth.credential},
+            headers={"X-Auth-Token": self._auth.credential},
             timeout=30.0,
         )
         # Хук ставится после конструирования — сам себе замыкание на `self._client`,
@@ -78,7 +83,7 @@ class KTalkClient:
         # ADR-027: единственная точка конструирования клиента из Settings.
         # `settings.base_url` (не сырое поле) — отказ резолюции адреса
         # срабатывает до `httpx.AsyncClient(...)`, то есть до сети (FR-B AC3).
-        # Credential разрешается первым: при отсутствии ОБОИХ значений честнее
+        # Credential разрешается первым: при отсутствии значения честнее
         # назвать команду `ktalk token set` (FR-E, AC-11), а не адрес —
         # порядок вычисления аргументов здесь предметный, не стилистический.
         credential = settings.auth_credential
@@ -103,15 +108,23 @@ class KTalkClient:
 
     def _profile_for(self, operation: str) -> EndpointProfile:
         """ADR-025: таблица плоская (операция -> профиль|None) — единственный
-        оставшийся режим не с чем сравнивать, отказ безусловный."""
+        режим не с чем сравнивать, отказ безусловный. ADR-029 Д5: текст отказа
+        называет операцию человечьими словами, её недоступность под PAT и то,
+        что остаётся доступным (данные записи через `get_recording`); значение
+        токена в тексте отсутствует (NFR-3)."""
         profile = OPERATION_PROFILES.get(operation)
         if profile is None:
-            label = OPERATION_LABELS.get(operation, operation)
-            raise OperationNotAvailableError(
-                f"Операция «{label}» недоступна: рабочего пути под сессионным "
-                "токеном нет."
-            )
+            raise OperationNotAvailableError(self._unavailable_message(operation))
         return profile
+
+    @staticmethod
+    def _unavailable_message(operation: str) -> str:
+        label = OPERATION_LABELS.get(operation, operation)
+        return (
+            f"Операция «{label}» недоступна под PAT: рабочего пути в персональном "
+            "доступе для неё нет. Данные записи остаются доступны через "
+            "get_recording — транскрипт, summary и участники записи."
+        )
 
     def _classify(self, response: httpx.Response) -> None:
         """Логика вынесена в `auth.classify_response` (гейт C13) — не зависит от
@@ -197,13 +210,20 @@ class KTalkClient:
     async def get_full_participants(self, recording_key: str) -> dict:
         """Полный состав участников (FR-8): объединение get_recording +
         get_conference (ADR-003-spec, п.2 «Закрытые открытые вопросы BA»), с явным
-        `incomplete`, если всё равно короче `participantsCount`. ADR-025:
-        api-key-путь (`full_participants_apikey`) удалён как мёртвый код —
-        оркестрация остаётся единственной, безусловной."""
+        `incomplete`, если всё равно короче `participantsCount`.
+
+        ADR-029 Д7 (FR-6): недоступность conference-источника под PAT (Д5 —
+        управляемый отказ) оркестрация переживает — участники recording-источника,
+        `incomplete=true`, статус не ошибка. Перехватывается ТОЛЬКО
+        `OperationNotAvailableError` конференции; сетевые ошибки и прочие отказы
+        `get_conference`/`get_recording` всплывают, не глотаются."""
         detail = await self.get_recording(recording_key)
         conference_key = detail.get("conferenceKey") or recording_key
-        conference = await self.get_conference(conference_key)
-        conf_participants = (conference.get("artifacts") or {}).get("participants") or []
+        try:
+            conference = await self.get_conference(conference_key)
+            conf_participants = (conference.get("artifacts") or {}).get("participants") or []
+        except OperationNotAvailableError:
+            conf_participants = []
         merged = merge_participants(detail.get("participants") or [], conf_participants)
         count = detail.get("participantsCount", len(merged))
         return {"participants": merged, "incomplete": len(merged) < count}
@@ -214,52 +234,57 @@ class KTalkClient:
         conference_key: str | None = None,
         channel: str | None = None,
     ) -> list[dict]:
-        """Оркестрация FR-10: recording_key -> conferenceKey -> канал -> сообщения."""
-        if conference_key is None:
-            if recording_key is None:
-                raise ValueError("Нужен recording_key или conference_key")
-            detail = await self.get_recording(recording_key)
-            conference_key = detail.get("conferenceKey") or recording_key
-        if channel is None:
-            channel = await resolve_chat_channel(self, conference_key)
-        return await self._fetch_chat_messages(conference_key, channel)
-
-    async def _fetch_chat_messages(self, conference_key: str, channel: str) -> list[dict]:
-        key = quote_path_param(conference_key)
-        path = f"/api/conferencesHistory/{key}/chat/messages"
-        response = await self._client.get(path, params={"channel": channel})
-        if response.status_code == 403:
-            raise KTalkError(
-                f"Нет прав на получение сообщений чат-канала «{channel}» (см. README)."
-            )
-        self._classify(response)
-        return response.json().get("messages", [])
+        """Чат-оркестрация (FR-10) → ADR-029 Д5 (FR-4): под PAT семейство
+        conferencesHistory недоступно — управляемый отказ на ВХОДЕ оркестрации,
+        до любых подзапросов (резолв записи/канала не выполняется). Ручная сборка
+        пути `.../chat/messages` удалена как мёртвый код: после входного отказа
+        она неисполнима (прецедент ADR-025 §4). Ниже исполнения нет:
+        `_profile_for` для None-профиля поднимает отказ безусловно."""
+        self._profile_for("get_chat_messages")
 
     async def get_auth_status(self) -> AuthStatus:
-        return await self._auth_status_session()
+        return await self._auth_status_pat()
 
-    async def _auth_status_session(self) -> AuthStatus:
+    async def _auth_status_pat(self) -> AuthStatus:
         """FR-44: пробный запрос, не имитация — `alive` отражает исход именно его.
 
-        ADR-025: непарсящееся тело (`response.json()` внутри `list_recordings`
-        поднимает `json.JSONDecodeError`, подкласс `ValueError`) перехватывается
-        отдельно от `KTalkAuthError` — раньше всплывало сырым текстом до `main()`."""
+        ADR-029 Д9 (NFR-2): проба живости — `GET /api/Users/profile` (PAT-спека:
+        профиль текущего пользователя и срок действия его сессии), не список
+        записей. Разведение 401/403 сохраняется (ADR-025): 401 — токен истёк или
+        отозван, путь починки один (выпустить ключ); 403 — токен рабочий, не
+        хватает прав на пробную операцию. `sessionExpiresAt: null` (для PAT он
+        null всегда): срок из API не читается — текст говорит это прямо, без
+        «оставшегося срока».
+
+        Непарсящееся тело (`response.json()` поднимает `json.JSONDecodeError`,
+        подкласс `ValueError`) перехватывается отдельно от `KTalkAuthError` —
+        не всплывает сырым текстом до `main()`; сетевые ошибки не перехватываются
+        вовсе — сетевой сбой не превращается в вердикт «токен мёртв»."""
         try:
-            await self.list_recordings(top=1)
+            response = await self._client.get("/api/Users/profile")
+            self._classify(response)
+            response.json()
         except KTalkAuthError as exc:
             if getattr(exc, "status_code", None) == 403:
                 # 403 на пробном запросе — не отказ токена, а нехватка прав на саму
-                # пробную операцию (ADR-025 «Разведение 401/403»).
+                # пробную операцию (ADR-025 «Разведение 401/403», Д9).
                 return AuthStatus(
                     alive=True,
                     note=(
-                        "Доступ запрещён: у текущей сессии нет прав на пробную операцию "
-                        "(список записей). Токен при этом рабочий — обновлять его не нужно."
+                        "Доступ запрещён: у текущего токена нет прав на пробную "
+                        "операцию (профиль пользователя). Токен при этом рабочий — "
+                        "обновлять его не нужно."
                     ),
                 )
             return AuthStatus(
                 alive=False,
-                note="Токен сессии не прошёл проверку (пробный запрос списка записей).",
+                note=(
+                    "Токен истёк или отозван. Единственный путь починки — выпустить "
+                    "новый персональный токен доступа: Настройки Толка → раздел "
+                    "«API ключи» → «Выпустить ключ» (срок ≤ 1 года; ≤ 10 активных "
+                    "ключей; значение показывается один раз — сохранить сразу), "
+                    "затем `ktalk token set -`."
+                ),
             )
         except ValueError:
             return AuthStatus(
@@ -269,8 +294,9 @@ class KTalkClient:
         return AuthStatus(
             alive=True,
             note=(
-                "У сессионного токена нет понятия scope/срока действия — выполнена "
-                "пробная проверка list_recordings(top=1), а не имитация без сети."
+                "Токен рабочий (проба GET /api/Users/profile). Срок действия PAT из "
+                "API не читается (sessionExpiresAt: null) — срок задаётся при выпуске "
+                "ключа: Настройки Толка → раздел «API ключи»."
             ),
         )
 

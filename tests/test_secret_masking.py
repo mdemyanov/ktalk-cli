@@ -17,7 +17,8 @@ import pytest
 from pytest_httpx import HTTPXMock
 
 SECRET = "pk-supersecret-abcdef123456"
-SESSION_SECRET = "sesssupersecretabcdef123456"
+# ADR-029 (FR-1): значение — PAT-формы (ветка ktalk_token в redact_secrets).
+SESSION_SECRET = "talkusr.sesssupersecretabcdef123456"
 
 
 @pytest.fixture
@@ -105,11 +106,11 @@ def test_session_secret_not_in_cli_text_output(
     """`redact_secrets` маскирует ОБА поля независимо (цикл по
     `(ktalk_personal_api_key, ktalk_session_token)`) — представительный набор NFR-5/NFR-10
     выше гоняет только `KTALK_PERSONAL_API_KEY` через CLI до печати; без этого теста ветка
-    `settings.ktalk_session_token` в `redact_secrets` остаётся непокрытой мутационно (найдено
+    `settings.ktalk_token` в `redact_secrets` остаётся непокрытой мутационно (найдено
     QA-runner: удаление этого элемента кортежа не красит ни один существующий тест, хотя
     session-режим — штатный путь эпика 0.5.0/0.6.0, не гипотетический)."""
     # ADR-027: SESSION_SECRET кладётся в ФАЙЛ токена (единственный читаемый
-    # источник), не в переменную — ветка `settings.ktalk_session_token` в
+    # источник), не в переменную — ветка `settings.ktalk_token` в
     # `redact_secrets` упражняется на том же значении.
     import os
     from pathlib import Path
@@ -140,7 +141,7 @@ def test_session_secret_not_in_cli_json_output(
 ):
     """Тот же случай, что выше, в `--json`-режиме."""
     # ADR-027: SESSION_SECRET кладётся в ФАЙЛ токена (единственный читаемый
-    # источник), не в переменную — ветка `settings.ktalk_session_token` в
+    # источник), не в переменную — ветка `settings.ktalk_token` в
     # `redact_secrets` упражняется на том же значении.
     import os
     from pathlib import Path
@@ -320,7 +321,7 @@ def test_session_token_redacted_from_unexpected_exception_via_cli_main(
 ):
     """NFR-10: барьер `redact_secrets` маскирует ОБА канала аутентификации.
 
-    Близнец теста выше для `KTALK_SESSION_TOKEN`: ветка `settings.ktalk_session_token`
+    Близнец теста выше для `KTALK_SESSION_TOKEN`: ветка `settings.ktalk_token`
     в `config.py::redact_secrets` иначе не упражняется ни одним тестом (находка QA
     волны 2, мутация #6 — удаление session-токена из списка маскирования оставляло
     весь suite зелёным).

@@ -1,15 +1,15 @@
-"""AT-design: ADR-010 — резолюция участника через справочник контактов
-(`ktalk_cli.contacts` — предполагаемое имя нового модуля, симметрично
-`ktalk_cli.rooms`; `search_contacts(client, query)` — свободная функция вне
-`client.py`, гейт C13, по образцу `rooms.get_room`).
+"""AT-design: ADR-010 — резолюция участника через справочник пользователей
+(`GET /api/Users` — ADR-029 Д6; прежний справочник контактов под PAT отвечает
+403; `ktalk_cli.contacts` — имя модуля, симметрично `ktalk_cli.rooms`;
+`search_contacts(client, query)` — свободная функция вне `client.py`, гейт C13,
+по образцу `rooms.get_room`).
 
 Покрывает контракт с QA-author ADR-010-spec: 0/1/>1 совпадений без автовыбора,
-api-key fail-closed до сети, секреты не в выводе, структурная граница с
-allow-list компоновщиком `build_meeting_body` (резолюция не просачивается
-внутрь), запрос формируется с фиксированными `top=25`/`fillInMeetingStatus=
-false`/`includeKiosks=true`.
-
-Красные по замыслу: `ktalk_cli.contacts` не существует.
+секреты не в выводе, структурная граница с allow-list компоновщиком
+`build_meeting_body` (резолюция не просачивается внутрь), запрос формируется с
+фиксированными `top=25`/`fillInMeetingStatus=false`/`includeKiosks=true`
+(Д6: у `/api/Users` те же имена параметров). Шейп ответа —
+`{"users": [TalkUser...]}`.
 """
 
 from __future__ import annotations
@@ -55,7 +55,7 @@ async def test_ac_10_1_zero_matches_search_contacts_returns_empty_list(
     from ktalk_cli.client import KTalkClient
     from ktalk_cli.contacts import search_contacts
 
-    httpx_mock.add_response(json={"contacts": []})
+    httpx_mock.add_response(json={"users": []})
 
     async with KTalkClient(base_url=base_url, session_token=session_token) as client:
         candidates = await search_contacts(client, "zzz-no-such-name-zzz")
@@ -69,7 +69,7 @@ def test_ac_10_1_zero_matches_cli_message_names_the_query_and_nonzero_exit(
 ):
     """CLI `search-contacts --query "..."`: 0 совпадений -> текст называет сам
     запрос дословно и код возврата ненулевой."""
-    httpx_mock.add_response(json={"contacts": []})
+    httpx_mock.add_response(json={"users": []})
 
     from ktalk_cli.cli import main
 
@@ -93,7 +93,7 @@ async def test_ac_10_2_single_match_returns_one_candidate_with_key_name_post(
     from ktalk_cli.contacts import search_contacts
 
     httpx_mock.add_response(
-        json={"contacts": [_candidate("668", "Иванов", "Иван", post="Разработчик")]}
+        json={"users": [_candidate("668", "Иванов", "Иван", post="Разработчик")]}
     )
 
     async with KTalkClient(base_url=base_url, session_token=session_token) as client:
@@ -121,7 +121,7 @@ async def test_ac_10_3_multiple_matches_returns_full_unranked_list_preserving_se
         _candidate("101", "Иванова", "Мария"),
         _candidate("999", "Иванов", "Пётр"),
     ]
-    httpx_mock.add_response(json={"contacts": server_order})
+    httpx_mock.add_response(json={"users": server_order})
 
     async with KTalkClient(base_url=base_url, session_token=session_token) as client:
         candidates = await search_contacts(client, FIXTURES_QUERY)
@@ -145,7 +145,7 @@ async def test_ac_10_5_secret_not_in_zero_match_output(
     from ktalk_cli.contacts import search_contacts
     from ktalk_cli.formatters import format_search_contacts
 
-    httpx_mock.add_response(json={"contacts": []})
+    httpx_mock.add_response(json={"users": []})
 
     async with KTalkClient(base_url=base_url, session_token=session_token) as client:
         candidates = await search_contacts(client, FIXTURES_QUERY)
@@ -161,7 +161,7 @@ async def test_ac_10_5_secret_not_in_single_match_output(
     from ktalk_cli.contacts import search_contacts
     from ktalk_cli.formatters import format_search_contacts
 
-    httpx_mock.add_response(json={"contacts": [_candidate("668", "Иванов", "Иван")]})
+    httpx_mock.add_response(json={"users": [_candidate("668", "Иванов", "Иван")]})
 
     async with KTalkClient(base_url=base_url, session_token=session_token) as client:
         candidates = await search_contacts(client, FIXTURES_QUERY)
@@ -179,7 +179,7 @@ async def test_ac_10_5_secret_not_in_multi_match_output(
 
     httpx_mock.add_response(
         json={
-            "contacts": [
+            "users": [
                 _candidate("668", "Иванов", "Иван"),
                 _candidate("101", "Иванова", "Мария"),
             ]
@@ -202,13 +202,16 @@ async def test_search_contacts_sends_expected_get_request_with_fixed_top_and_fla
     from ktalk_cli.client import KTalkClient
     from ktalk_cli.contacts import search_contacts
 
-    httpx_mock.add_response(json={"contacts": []})
+    httpx_mock.add_response(json={"users": []})
 
     async with KTalkClient(base_url=base_url, session_token=session_token) as client:
         await search_contacts(client, FIXTURES_QUERY)
 
     request = httpx_mock.get_request()
-    assert request.url.path == "/api/contacts"
+    # ADR-029 Д6 (FR-5): путь — живой заменитель `/api/Users`; query-контракт
+    # (top/fillInMeetingStatus/includeKiosks) сохранён — у /api/Users те же имена
+    # параметров (PAT-спека).
+    assert request.url.path == "/api/Users"
     params = request.url.params
     assert params.get("query") == FIXTURES_QUERY
     assert params.get("top") == "25"
@@ -217,11 +220,14 @@ async def test_search_contacts_sends_expected_get_request_with_fixed_top_and_fla
 
 
 def test_operation_profiles_search_contacts_session_present():
+    """ADR-029 Д6 (FR-5, адаптация): ремап на живой заменитель `/api/Users`
+    (замер пилота: старый справочник 403, `/api/Users` 200); откат на мёртвый
+    путь не предусмотрен."""
     from ktalk_cli.auth import OPERATION_PROFILES
 
     profile = OPERATION_PROFILES["search_contacts"]
     assert profile is not None
-    assert profile.path_template == "/api/contacts"
+    assert profile.path_template == "/api/Users"
 
 
 def test_format_search_contacts_25_candidates_not_truncated():

@@ -250,12 +250,16 @@ async def test_ac_11_4_non_empty_reason_included_verbatim_in_payload_and_body(
     assert sent_body == {"reason": reason}
 
 
-# --- Транспорт mutating: заголовки, без query (ADR-009) -------------------------------------
+# --- Транспорт mutating: тот же заголовок клиента, без query (ADR-029 Д3) ---------------------
 
 
-async def test_cancel_meeting_sends_mutating_headers_without_session_token_in_query(
+async def test_cancel_meeting_carries_client_auth_header_and_clean_url(
     httpx_mock: HTTPXMock, base_url, session_token
 ):
+    """ADR-029 Д3 (FR-2, адаптация ADR-009 §6): credential мутирующего POST —
+    заголовок `X-Auth-Token` уровня клиента; отдельные мутирующие заголовки
+    прежней рабочей конфигурации (`Authorization: Session`, `X-Platform`)
+    принадлежали снятому режиму и не переносятся."""
     from ktalk_cli.client import KTalkClient
     from ktalk_cli.meeting_scheduling import cancel_meeting
 
@@ -265,8 +269,8 @@ async def test_cancel_meeting_sends_mutating_headers_without_session_token_in_qu
         await cancel_meeting(client, id=SIMPLE_ID, reason="")
 
     request = httpx_mock.get_request()
-    assert request.headers.get("Authorization") == f"Session {session_token}"
-    assert request.headers.get("X-Platform") == "web"
+    assert request.headers.get("X-Auth-Token") == session_token
+    assert request.headers.get("Authorization") is None
     assert "sessionToken" not in request.url.params
     assert session_token not in request.url.query.decode()
 

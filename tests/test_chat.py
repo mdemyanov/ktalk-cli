@@ -1,27 +1,19 @@
-"""AT-design: чат встречи (FR-10).
+"""AT-design: чат встречи (FR-10) — ADR-029 Д5 (FR-4).
 
-Покрывает: FR-10 AC-2 (без явного канала клиент сначала резолвит доступные каналы, не
-падает с сырым 400 "The channel field is required" — зонд Ф-6), AC-4 (403 на конкретном
-канале -> читаемое сообщение о нехватке прав именно на этот канал). FR-10 AC-1/AC-3
-(session-режим с известным каналом; api-key-режим) — ручная проверка на боевом домене,
-см. at-design.md.
-
-Красные по замыслу: `KTalkClient.get_chat_messages(...)` не существует.
+Под PAT семейство `/api/conferencesHistory` недоступно (замер пилота
+2026-12-14: 403): `get_chat_messages` отказывает управляемо на ВХОДЕ
+оркестрации, до любых подзапросов, и ручная сборка пути `.../chat/messages`
+удалена как мёртвый код (Д5). Прежние сценарии этого файла (резолв канала по
+детали встречи, резолв conferenceKey по recording_key, 403 конкретного канала)
+исполняли оркестрацию, которой под PAT не существует, — адаптированы на её
+входной отказ; класс отказа/ноль HTTP-вызовов не weakened, каждый сценарий
+сохранён как проверка одного и того же контракта Д5 с разных входов.
 """
 
 from __future__ import annotations
 
-import json
-from pathlib import Path
-
 import pytest
 from pytest_httpx import HTTPXMock
-
-FIXTURES = Path(__file__).parent / "fixtures"
-
-
-def _fixture_json(name: str) -> dict:
-    return json.loads((FIXTURES / name).read_text(encoding="utf-8"))
 
 
 @pytest.fixture
@@ -32,57 +24,47 @@ def base_url():
 async def test_ac_fr10_2_missing_channel_resolves_available_channels_first(
     httpx_mock: HTTPXMock, base_url
 ):
-    """AC FR-10/2: канал не указан явно -> клиент сначала определяет доступные каналы
-    (из деталей встречи), а не падает с сырым 400 "The channel field is required"."""
-    from ktalk_cli.client import KTalkClient
-
-    httpx_mock.add_response(
-        json={"key": "CONF-1", "artifacts": {"chatChannelHasMessages": {"general": True}}}
-    )
-    httpx_mock.add_response(json=_fixture_json("chat-messages-session.json"))
+    """AC FR-10/2 (адаптация под Д5): канал не указан явно — раньше клиент
+    резолвил доступные каналы из деталей встречи; под PAT отказ приходит
+    на входе оркестрации чата, до резолва канала и любых подзапросов."""
+    from ktalk_cli.client import KTalkClient, OperationNotAvailableError
 
     async with KTalkClient(base_url=base_url, session_token="sess-1") as client:
-        result = await client.get_chat_messages(conference_key="CONF-1")
+        with pytest.raises(OperationNotAvailableError) as exc_info:
+            await client.get_chat_messages(conference_key="CONF-1")
 
-    assert result
-    requests = httpx_mock.get_requests()
-    assert any("channel=general" in str(r.url) for r in requests)
+    assert "общения чата" in str(exc_info.value)
+    assert httpx_mock.get_requests() == []
 
 
 async def test_get_chat_messages_resolves_conference_key_from_recording_key(
     httpx_mock: HTTPXMock, base_url
 ):
-    """Оркестрация из client-modules-spec: recording_key -> резолв conferenceKey (мост
-    Запись -> Встреча, зонд Ф-5) -> резолв канала -> сообщения."""
-    from ktalk_cli.client import KTalkClient
-
-    httpx_mock.add_response(json={"id": "REC-1", "conferenceKey": "CONF-1"})
-    httpx_mock.add_response(
-        json={"key": "CONF-1", "artifacts": {"chatChannelHasMessages": {"general": True}}}
-    )
-    httpx_mock.add_response(json=_fixture_json("chat-messages-session.json"))
+    """Оркестрация из client-modules-spec (адаптация под Д5): recording_key ->
+    резолв conferenceKey -> резолв канала -> сообщения. Под PAT оркестрация не
+    начинается: отказ на входе, запись (`get_recording`) не запрашивается."""
+    from ktalk_cli.client import KTalkClient, OperationNotAvailableError
 
     async with KTalkClient(base_url=base_url, session_token="sess-1") as client:
-        result = await client.get_chat_messages(recording_key="REC-1")
+        with pytest.raises(OperationNotAvailableError):
+            await client.get_chat_messages(recording_key="REC-1")
 
-    assert result
+    assert httpx_mock.get_requests() == []
 
 
 async def test_ac_fr10_4_forbidden_channel_gives_readable_permission_message(
     httpx_mock: HTTPXMock, base_url
 ):
-    """AC FR-10/4: 403 с текстом "нет прав на получение сообщений чат-канала X" (зонд
-    Ф-6) -> понятное сообщение о нехватке прав на конкретный канал."""
-    from ktalk_cli.client import KTalkClient
-
-    httpx_mock.add_response(
-        status_code=403, text="У вас нет прав на получение сообщений чат-канала vip"
-    )
+    """AC FR-10/4 (адаптация под Д5): 403 конкретного канала больше не достижим
+    — чат-сообщения отказывают до сети с человечьим названием операции; значение
+    токена в тексте отказа отсутствует."""
+    from ktalk_cli.client import KTalkClient, OperationNotAvailableError
 
     async with KTalkClient(base_url=base_url, session_token="sess-1") as client:
-        with pytest.raises(Exception) as exc_info:
+        with pytest.raises(OperationNotAvailableError) as exc_info:
             await client.get_chat_messages(conference_key="CONF-1", channel="vip")
 
     text = str(exc_info.value)
-    assert "vip" in text
-    assert "прав" in text.lower()
+    assert "прав" in text.lower() or "недоступна" in text.lower()
+    assert "sess-1" not in text
+    assert httpx_mock.get_requests() == []

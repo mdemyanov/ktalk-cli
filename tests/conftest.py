@@ -47,7 +47,10 @@ def file_config(monkeypatch):
         monkeypatch.delenv(name, raising=False)
     from ktalk_cli.token_file import write_token
 
-    write_token("FILEtoken00000000001a")
+    # ADR-029 (FR-1): значение файла — PAT-формы (`talkusr.` + 16-60 букв/цифр,
+    # синтетическая фикстура, не боевой ключ); session-форма отставная и
+    # валидатором записи больше не принимается.
+    write_token("talkusr.FILEtoken00000000001a")
     root = Path(os.environ["XDG_CONFIG_HOME"]) / "ktalk-mcp"
     root.mkdir(parents=True, exist_ok=True)
     (root / "config.toml").write_text(

@@ -8,10 +8,10 @@ import os
 import sys
 from pathlib import Path
 
-from ktalk_cli.cli_contacts import cmd_search_contacts
-from ktalk_cli.cli_contacts import register_subparsers as register_contacts_subparsers
 from ktalk_cli.cli_config import cmd_config
 from ktalk_cli.cli_config import register_subparsers as register_config_subparsers
+from ktalk_cli.cli_contacts import cmd_search_contacts
+from ktalk_cli.cli_contacts import register_subparsers as register_contacts_subparsers
 from ktalk_cli.cli_content import (
     cmd_download_recording,
     cmd_get_participants,
@@ -42,11 +42,11 @@ from ktalk_cli.cli_meetings_read import (
 from ktalk_cli.cli_meetings_read import register_subparsers as register_meetings_read_subparsers
 from ktalk_cli.cli_sanction import cmd_sanction
 from ktalk_cli.cli_sanction import register_subparsers as register_sanction_subparsers
-from ktalk_cli.cli_token import cmd_token
-from ktalk_cli.cli_token import register_subparsers as register_token_subparsers
 from ktalk_cli.cli_store import cmd_migrate_to_central_store
 from ktalk_cli.cli_store import register_subparsers as register_store_subparsers
 from ktalk_cli.cli_sync import cmd_auth_status, cmd_sync
+from ktalk_cli.cli_token import cmd_token
+from ktalk_cli.cli_token import register_subparsers as register_token_subparsers
 from ktalk_cli.config import legacy_config_notice, redact_secrets, resolve_db_path
 from ktalk_cli.host_config import discover_host_config
 from ktalk_cli.registry import Registry, migrate_from_vault, render_markdown_mirror
@@ -286,7 +286,7 @@ _REGISTRY_FREE_COMMANDS = {
     "search-contacts",
     # ADR-016: санкция на запись — файл в $XDG_CONFIG_HOME, реестр не при чём.
     "sanction",
-    # То же основание: файл session-токена (token_file.py) — секрет, не реестр.
+    # То же основание: файл токена (token_file.py) — секрет, не реестр.
     "token",
     # DEV-002 волны 3 (ADR-012 §2а): читающие CLI-эквиваленты MCP-инструментов —
     # только сеть, реестр SQLite не открывают.

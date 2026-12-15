@@ -81,7 +81,7 @@ def _write_file_config(base_url: str = "https://test.ktalk.ru") -> None:
 
     from ktalk_cli.token_file import write_token
 
-    write_token("FILEtoken00000000001a")
+    write_token("talkusr.FILEtoken00000000001a")
     root = Path(os.environ["XDG_CONFIG_HOME"]) / "ktalk-mcp"
     root.mkdir(parents=True, exist_ok=True)
     (root / "config.toml").write_text(

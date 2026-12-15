@@ -13,7 +13,7 @@ def test_settings_loads_from_files(monkeypatch, tmp_path):
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "xdg"))
     from ktalk_cli.token_file import write_token
 
-    write_token("FILEtoken00000000001a")
+    write_token("talkusr.FILEtoken00000000001a")  # ADR-029: значение — PAT-формы
     root = tmp_path / "xdg" / "ktalk-mcp"
     root.mkdir(parents=True, exist_ok=True)
     (root / "config.toml").write_text(
@@ -24,7 +24,8 @@ def test_settings_loads_from_files(monkeypatch, tmp_path):
     from ktalk_cli.config import Settings
 
     settings = Settings()
-    assert settings.ktalk_session_token == "FILEtoken00000000001a"
+    # ADR-029 Д1: поле переименовано ktalk_session_token -> ktalk_token.
+    assert settings.ktalk_token == "talkusr.FILEtoken00000000001a"
     assert settings.ktalk_base_url == "https://custom.ktalk.ru"
 
 
